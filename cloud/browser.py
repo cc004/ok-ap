@@ -4,6 +4,7 @@ import asyncio
 import logging
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import cv2
@@ -57,6 +58,7 @@ class BrowserSession(BrowserCaptureMethod):
     def __init__(self, profile):
         self.profile = Path(profile).resolve()
         self.inputs = None
+        self._screencasting = False
         self._close_lock = threading.Lock()
         super().__init__({"capture": "webrtc", "resolution": SIZE}, threading.Event())
 
@@ -98,6 +100,19 @@ class BrowserSession(BrowserCaptureMethod):
         win32gui.ShowWindow(self.hwnd, win32con.SW_SHOWMINNOACTIVE)
         cdp = await self.browser.new_cdp_session(self.page)
         await cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+
+        async def acknowledge(frame):
+            with suppress(PlaywrightError):
+                await cdp.send("Page.screencastFrameAck", {"sessionId": frame["sessionId"]})
+
+        async def stop_on_navigation(frame):
+            if frame == self.page.main_frame and self._screencasting:
+                self._screencasting = False
+                with suppress(PlaywrightError):
+                    await cdp.send("Page.stopScreencast")
+
+        cdp.on("Page.screencastFrame", acknowledge)
+        self.page.on("framenavigated", stop_on_navigation)
         self.inputs = BrowserInput(self.page, cdp)
         await self._open_lobby()
 
@@ -131,6 +146,17 @@ class BrowserSession(BrowserCaptureMethod):
         # Only this document may connect to ok-script's loopback frame receiver.
         if not await self.page.evaluate("() => !!window.__okApSurface?.()"):
             return "no-video", None
+        if not self._screencasting:
+            # Minimized Chromium otherwise coalesces pointer moves at about 1 Hz.
+            # Keep its compositor active. Game images still come from ok-script's WebRTC tap.
+            self._screencasting = True
+            try:
+                await self.inputs.cdp.send("Page.startScreencast", {
+                    "format": "jpeg", "quality": 10, "maxWidth": 16, "maxHeight": 9, "everyNthFrame": 30,
+                })
+            except (PlaywrightError, asyncio.CancelledError):
+                self._screencasting = False
+                raise
         if ORIGIN not in self._loopback_origins:
             try:
                 # Recent Chromium versions split loopback from broader LAN access.

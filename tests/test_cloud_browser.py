@@ -75,6 +75,7 @@ class BrowserTests(unittest.TestCase):
                 capture = CloudCapture(window, threading.Event(), session)
                 device = CloudInteraction(capture, window)
                 self.assertIsNone(capture.get_frame())
+                self.assertFalse(session._screencasting)
                 self.assertFalse(session.call("resume"), "The check must leave Start alone")
                 with self.assertRaises(RuntimeError):
                     device.click(100, 100)
@@ -107,9 +108,14 @@ class BrowserTests(unittest.TestCase):
                       patch.object(launcher, "og", SimpleNamespace(device_manager=SimpleNamespace(interaction=device))),
                       patch.object(mouse, "user32") as native):
                     launcher._bind_task_input(session)
-                    self.assertTrue(task._route_turn(84, 0))
+                    with RouteKeys(device, task._can_drive) as moving:
+                        moving.set("w")
+                        self.assertTrue(task._route_turn(84, 0))
+                        self.assertTrue(session._run(session.page.evaluate("walking")),
+                                        "A minimized camera turn must finish before the movement lease expires")
                     self.assertAlmostEqual(session._run(session.page.evaluate("window.turnX")), 1044, delta=3)
                     self.assertEqual(native.mock_calls, [])
+                session._run(session.page.evaluate("events.length = 0"))
                 with RouteKeys(device, task._can_drive) as keys:
                     keys.set("w")
                     time.sleep(.30)
@@ -202,6 +208,7 @@ class BrowserTests(unittest.TestCase):
                 self.assertIsNone(capture.get_frame(), "A frozen video must not be accepted")
                 session._run(session.page.reload(wait_until="domcontentloaded"))
                 session._run(session.page.wait_for_function("!!window.__okApSurface?.()", polling=30, timeout=5000))
+                self.assertFalse(session._screencasting)
                 device.send_key_up("z")
                 device.send_key("z")
                 self.assertEqual(session._run(session.page.evaluate("events.filter(e => e.code === 'KeyZ').map(e => e.kind)")),
