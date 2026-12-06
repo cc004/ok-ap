@@ -25,24 +25,28 @@ LOBBY = ORIGIN + "/cloudgame"
 SIZE = (1920, 1080)
 GUARD = (HERE / "input_guard.js").read_text(encoding="utf-8")
 
-# ok-script can serve tap.latest repeatedly while a track is stalled. Two samples
-# of different decoded frames bound the arrival time of the second one.
+# ok-script can serve tap.latest repeatedly while a track is stalled. Sample the
+# decoded frames in-page even while the route is busy or waiting to retry capture.
 STREAM_STATE = """(() => {
-  let tap, last, sampled, updated = -Infinity, generation = 0;
+  let tap, last, sampled, timer, updated = -Infinity, generation = 0;
+  function sample() {
+    const current = window.__okWebRtcTap;
+    if (current !== tap) {
+      tap = current; last = null; updated = -Infinity; generation++;
+    }
+    const frame = tap && !tap.ended && tap.latest;
+    if (!frame) updated = -Infinity;
+    else if (last && last !== frame) updated = sampled;
+    last = frame;
+    sampled = performance.now();
+  }
   Object.defineProperty(window, '__okApStream', {value:() => {
     const s = window.__okApSurface?.();
     if (!s) return null;
-    const current = window.__okWebRtcTap;
-    const valid = current && !current.ended && current.element === s.el && current.latest &&
-      (s.el.tagName === 'CANVAS' || s.el.srcObject?.getVideoTracks().includes(current.source));
-    if (!valid || current !== tap) {
-      tap = valid ? current : null; last = null; updated = -Infinity; generation++;
-    }
-    if (valid) {
-      if (last && last !== tap.latest) updated = sampled;
-      last = tap.latest;
-      sampled = performance.now();
-    }
+    if (!timer) timer = setInterval(sample, 100);
+    sample();
+    const valid = last && tap.element === s.el &&
+      (s.el.tagName === 'CANVAS' || s.el.srcObject?.getVideoTracks().includes(tap.source));
     const age = valid ? sampled - updated : Infinity;
     return [s.stamp, generation, s.x, s.y, s.width, s.height, Number.isFinite(age) ? age : null];
   }});

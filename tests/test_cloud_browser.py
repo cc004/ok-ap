@@ -9,9 +9,11 @@ from unittest.mock import patch
 
 import win32gui
 
-from cloud import browser
+from cloud import browser, launcher
 from cloud.route import RunRouteTask
 from main_cloud import main
+from src.core.base_game_task import BaseGameTask
+from src.interaction import mouse
 from src.interaction.cloud_game import CloudCapture, CloudInteraction
 from src.route.navigation import RouteKeys
 from src.route.store import RoutePose
@@ -87,12 +89,27 @@ class BrowserTests(unittest.TestCase):
                         colors.add(frame[440, 995, 0] > frame[440, 995, 2])
                     time.sleep(.04)
                 self.assertEqual(len(colors), 2, (requests, messages))
+                # The executor waits a second after a failed read. A live stream must
+                # recover on its next request even when captures are spaced that far apart.
+                time.sleep(1.)
+                self.assertIsNotNone(capture.get_frame())
                 self.assertFalse(device.send_key_down("a", max_hold=0))
                 self.assertFalse(session._run(session.page.evaluate("events.some(e => e.code === 'KeyA')")))
                 task = object.__new__(RunRouteTask)
                 task._control = None
                 task._executor = SimpleNamespace(device_manager=SimpleNamespace(hwnd_window=window),
                                                  interaction=device, paused=False, exit_event=threading.Event(), current_job=None)
+                session._run(session.page.evaluate("""video.addEventListener('mousemove', e => {
+                    if (e.isTrusted) window.turnX = (e.clientX - video.getBoundingClientRect().left)
+                                                   * 1920 / video.getBoundingClientRect().width;
+                })"""))
+                with (patch.object(mouse, "window_input_handlers"), patch.object(BaseGameTask, "get_game_hwnd"),
+                      patch.object(launcher, "og", SimpleNamespace(device_manager=SimpleNamespace(interaction=device))),
+                      patch.object(mouse, "user32") as native):
+                    launcher._bind_task_input(session)
+                    self.assertTrue(task._route_turn(84, 0))
+                    self.assertAlmostEqual(session._run(session.page.evaluate("window.turnX")), 1044, delta=3)
+                    self.assertEqual(native.mock_calls, [])
                 with RouteKeys(device, task._can_drive) as keys:
                     keys.set("w")
                     time.sleep(.30)

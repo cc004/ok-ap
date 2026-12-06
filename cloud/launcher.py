@@ -1,4 +1,4 @@
-"""Install the cloud backend in this launcher process before ok-ap imports its tasks."""
+"""Install the cloud backend in this launcher process."""
 
 import importlib
 import time
@@ -12,13 +12,54 @@ from ok.util.window import get_window_bounds
 from src.interaction.cloud_game import CloudCapture, CloudInteraction
 
 
+def _bind_task_input(session):
+    from ok.task.task import BaseTask
+
+    from src.core.base_game_task import BaseGameTask
+    from src.interaction import mouse
+
+    # Several Edge windows can match the same class and executable.
+    BaseGameTask.get_game_hwnd = lambda task: session.hwnd if session.connected() else 0
+
+    def controls(hwnd):
+        backend = getattr(og.device_manager, "interaction", None)
+        if (not hwnd or hwnd != session.hwnd or not isinstance(backend, CloudInteraction)
+                or backend.capture is None or backend.capture.session is not session):
+            raise ConnectionError("任务的目标窗口与云游戏窗口不一致")
+        return backend
+
+    def mouse_delta(hwnd, dx=1, dy=1, activate=True, only_activate=False, delay=0.005, steps=5):
+        if not hwnd or hwnd != session.hwnd:
+            return False
+        backend = controls(hwnd)
+        return backend.capture.connected() if only_activate else backend.delta(dx, dy, steps, delay)
+
+    def at_position(hwnd, func, x, y, sleep_time=0.5, *args, **kwargs):
+        backend = controls(hwnd)
+        if func.__module__ == "pyautogui" and func.__name__ == "click":
+            return backend.click(x, y)
+        if (getattr(func, "__func__", None) in (BaseTask.scroll, BaseTask.scroll_relative)
+                and func.__self__.executor.interaction is backend):
+            return func(*args, **kwargs)
+        raise ValueError(f"云游戏不支持此鼠标操作 {func.__name__}")
+
+    mouse.window_input_handlers = {
+        "active_and_send_mouse_delta": mouse_delta,
+        "click_down": lambda hwnd, x, y, key="left": controls(hwnd).mouse_down(x, y, key=key),
+        "click_up": lambda hwnd, key="left": controls(hwnd).mouse_up(key=key),
+        "smooth_drag": lambda hwnd, start, end, duration=0.12: controls(hwnd).drag_to(start, end, duration),
+        "run_at_window_pos": at_position,
+    }
+
+
 def configure(session):
     from ok import App
     from PySide6.QtCore import Qt
 
     from src.config import config
     from src.core import game_window
-    from src.interaction import mouse
+
+    _bind_task_input(session)
 
     manager = importlib.import_module("ok.device.DeviceManager")
     window_tracker = importlib.import_module("ok.device.capture_methods.hwnd_window")
@@ -74,34 +115,6 @@ def configure(session):
         return capture_method
 
     manager.update_capture_method = update_capture
-
-    def controls(hwnd):
-        backend = og.device_manager.interaction
-        if hwnd != session.hwnd or not isinstance(backend, CloudInteraction):
-            raise ConnectionError("任务的目标窗口与云游戏窗口不一致")
-        return backend
-
-    def mouse_delta(hwnd, dx=1, dy=1, activate=True, only_activate=False, delay=0.005, steps=5):
-        if hwnd != session.hwnd:
-            return False
-        backend = controls(hwnd)
-        return backend.capture.connected() if only_activate else backend.delta(dx, dy, steps, delay)
-
-    def at_position(hwnd, func, x, y, sleep_time=0.5, *args, **kwargs):
-        backend = controls(hwnd)
-        if func.__module__ == "pyautogui" and func.__name__ == "click":
-            return backend.click(x, y)
-        if func.__name__ in ("scroll", "scroll_relative"):
-            # The framework scroll callback supplies its own coordinates to CloudInteraction.
-            return func(*args, **kwargs)
-        raise ValueError(f"云游戏不支持此鼠标操作 {func.__name__}")
-
-    # These are the five device-level helpers imported directly by map and movement tasks.
-    mouse.active_and_send_mouse_delta = mouse_delta
-    mouse.click_down = lambda hwnd, x, y, key="left": controls(hwnd).mouse_down(x, y, key=key)
-    mouse.click_up = lambda hwnd, key="left": controls(hwnd).mouse_up(key=key)
-    mouse.smooth_drag = lambda hwnd, start, end, duration=0.12: controls(hwnd).drag_to(start, end, duration)
-    mouse.run_at_window_pos = at_position
 
     from src.gui.route_tab import RouteTab
 

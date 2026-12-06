@@ -4,12 +4,73 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from cloud.route import RunRouteTask
+from src.core.base_game_task import BaseGameTask
 from src.interaction.cloud_game import CloudInteraction, key_fields
 from src.route.navigation import RouteNavigationError, RouteNavigationMixin, RoutePathBlocked
 from src.route.store import RoutePose
 
 
 class CloudTests(unittest.TestCase):
+    def test_preloaded_route_and_map_send_mouse_only_to_the_bound_browser(self):
+        import pyautogui
+
+        from cloud import launcher
+        from src.core.base_mixin import framework_override_mixin, map_mixin
+        from src.interaction import mouse
+
+        session = Mock(hwnd=101)
+        session.connected.return_value = True
+        window = SimpleNamespace(hwnd=session.hwnd)
+        device = CloudInteraction(SimpleNamespace(session=session, connected=session.connected), window)
+        manager = SimpleNamespace(hwnd_window=window, interaction=device)
+        task = object.__new__(RunRouteTask)
+        task._executor = SimpleNamespace(device_manager=manager, interaction=device, nullable_frame=lambda: None,
+                                         reset_scene=Mock())
+        task._can_drive = lambda: True
+        task.move, task.sleep = device.move, Mock()
+        with (patch.object(mouse, "window_input_handlers"), patch.object(BaseGameTask, "get_game_hwnd"),
+              patch.object(launcher, "og", SimpleNamespace(device_manager=manager)),
+              patch.object(mouse, "user32") as native, patch.object(mouse, "win32gui") as windows,
+              patch("src.core.base_game_task.find_game_hwnd", return_value=202) as find_edge,
+              patch("time.sleep")):
+            launcher._bind_task_input(session)
+            self.assertTrue(task._route_turn(84, 0))
+            self.assertEqual([(c.kwargs["x"], c.kwargs["y"]) for c in session.call.call_args_list],
+                             [(988, 540), (1016, 540), (1044, 540)])
+            task._pan_map(1920, 1080, 60, 25)
+            self.assertEqual(session.call.call_args.kwargs["type"], "mouseReleased")
+            self.assertEqual(device.position, (838, 479))
+            task.click_at(800, 700)
+            task.scroll(650, 500, -2)
+            wheel = session.call.call_args.kwargs
+            self.assertEqual((wheel["type"], wheel["x"], wheel["y"], wheel["deltaY"]), ("mouseWheel", 650, 500, 240))
+            session.call.reset_mock()
+            self.assertFalse(map_mixin.active_and_send_mouse_delta(202))
+            with self.assertRaises(ConnectionError):
+                map_mixin.click_down(202, 10, 15)
+            with self.assertRaises(ValueError):
+                framework_override_mixin.run_at_window_pos(101, pyautogui.scroll, 10, 15)
+            with self.assertRaises(ValueError):
+                mouse.run_in_window(101, pyautogui.click)
+            with patch.object(device.capture, "session", Mock(hwnd=101)), self.assertRaises(ConnectionError):
+                task._route_turn(84, 0)
+            with patch.object(manager, "interaction", None), self.assertRaises(ConnectionError):
+                task._route_turn(84, 0)
+            session.connected.return_value = False
+            self.assertFalse(task._route_turn(84, 0))
+            find_edge.assert_not_called()
+            session.call.assert_not_called()
+            self.assertEqual(native.mock_calls, [])
+            self.assertEqual(windows.mock_calls, [])
+
+    def test_native_turn_keeps_its_existing_mouse_path(self):
+        from src.core.base_mixin.runtime_mixin import send_mouse_delta
+        from src.interaction import mouse
+
+        with patch.object(mouse, "window_input_handlers", None), patch.object(mouse, "user32") as native:
+            self.assertTrue(send_mouse_delta(101, 84, 0, activate=False, steps=3, delay=0))
+            self.assertEqual(native.mouse_event.call_args_list, [call(mouse.MOUSEEVENTF_MOVE, 28, 0, 0, 0)] * 3)
+
     def test_check_only_resumes_and_preserves_a_lost_reply(self):
         from cloud.launcher import check
 
