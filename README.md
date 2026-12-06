@@ -97,6 +97,8 @@ uv run python main.py
 uv run python main_debug.py
 ```
 
+在 Windows x64 上，双击 `start_cloud.cmd` 可通过 ok-script 的浏览器后端打开官方云游戏。它使用专用 Edge 配置，从 WebRTC 串流读取后台画面。[云游戏接入与测试说明](cloud/README.md)
+
 ## 游戏画面 UID 遮挡（OLED）
 
 在「设置 → 基本设置 → 模糊」中打开「启用模糊遮挡」（Enable Blur）。游戏窗口连接并取得画面后，前景遮罩会盖住左下角 UID；不需要打开调试框。可在同一处选择模糊算法和刷新间隔。关闭此项只影响屏幕遮罩，不会关闭保存截图时的 UID 黑框。
