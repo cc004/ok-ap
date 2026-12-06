@@ -57,7 +57,7 @@ class RunRouteTask(NativeRunRouteTask):
 
     def _pulse(self, keys, seconds):
         def press(key):
-            return self.executor.interaction.send_key_down(key, max_hold=seconds)
+            return self.executor.interaction.send_key_down(key, max_hold=seconds, can_move=self._can_drive)
 
         return super()._pulse(keys, seconds, press=press)
 

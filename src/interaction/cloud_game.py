@@ -71,6 +71,8 @@ class CloudInteraction(BaseInteraction):
         self.lock = threading.RLock()
         self.keys = {}
         self.key_deadlines = {}
+        self._route_checks = {}
+        self._suspended = {}
         self._releasing_keys = set()
         self.buttons = set()
         self._releasing_buttons = set()
@@ -93,23 +95,27 @@ class CloudInteraction(BaseInteraction):
     def _modifiers(self, keys):
         mask = 0
         for code, key in keys.items():
-            if code not in self._releasing_keys:
+            deadline = self.key_deadlines.get(code)
+            if code not in self._releasing_keys and (deadline is None or time.monotonic() < deadline):
                 mask |= _MODIFIERS.get(key, 0)
         return mask
 
-    def send_key_down(self, key, activate=True, *, max_hold=None):
+    def send_key_down(self, key, activate=True, *, max_hold=None, can_move=None):
         expires = None if max_hold is None else time.monotonic() + max_hold
         with self.lock:
-            return self._press_key(key, expires)
+            return self._press_key(key, expires, can_move=can_move)
 
-    def hold_route_key(self, key, until):
+    def hold_route_key(self, key, until, *, can_move=None):
         with self.lock:
-            return self._press_key(key, until, keep_held=True)
+            return self._press_key(key, until, keep_held=True, can_move=can_move)
 
-    def _press_key(self, key, expires, *, keep_held=False):
+    def _press_key(self, key, expires, *, keep_held=False, can_move=None):
         name, code, vk = key_fields(key)
+        self._suspended.pop(code, None)
         if code in self._releasing_keys:
             self.send_key_up(key)  # Confirm the previous release before a fresh press.
+        if can_move is not None and not can_move():
+            return False
         keys = {**self.keys, code: name}
         limit = {} if expires is None else {"key_deadline": expires}
         if keep_held:
@@ -118,6 +124,7 @@ class CloudInteraction(BaseInteraction):
                           modifiers=self._modifiers(keys), autoRepeat=code in self.keys, **limit):
             return False
         self.keys = keys
+        self._route_checks[code] = can_move
         if expires is None:
             self.key_deadlines.pop(code, None)
         else:
@@ -127,6 +134,7 @@ class CloudInteraction(BaseInteraction):
     def send_key_up(self, key):
         name, code, vk = key_fields(key)
         with self.lock:
+            self._suspended.pop(code, None)
             if code in self.keys:
                 keys = self.keys.copy()
                 del keys[code]
@@ -135,6 +143,7 @@ class CloudInteraction(BaseInteraction):
                            modifiers=self._modifiers(keys))
                 self.keys = keys
                 self.key_deadlines.pop(code, None)
+                self._route_checks.pop(code, None)
                 self._releasing_keys.remove(code)
 
     def send_key(self, key, down_time=0.02):
@@ -218,13 +227,17 @@ class CloudInteraction(BaseInteraction):
 
     def _recenter_camera(self):
         # The streamed PC client releases movement when its Alt cursor opens.
-        movement = [(key, self.key_deadlines.get(code)) for code, key in self.keys.items()
-                    if code in ("KeyW", "KeyA", "KeyS", "KeyD") and code not in self._releasing_keys]
-        for key, _ in movement:
-            self.send_key_up(key)
-        own_alt = not (self._modifiers(self.keys) & 1)
-        if own_alt:
-            self.send_key_down("alt")
+        ticket = object()
+        with self.lock:
+            movement = [(code, key, self.key_deadlines.get(code), self._route_checks.get(code))
+                        for code, key in self.keys.items()
+                        if code in ("KeyW", "KeyA", "KeyS", "KeyD") and code not in self._releasing_keys]
+            for code, key, _, _ in movement:
+                self.send_key_up(key)
+                self._suspended[code] = ticket
+            own_alt = not (self._modifiers(self.keys) & 1)
+            if own_alt:
+                self.send_key_down("alt")
         try:
             time.sleep(0.18)
             self.move(960, 540)
@@ -233,22 +246,24 @@ class CloudInteraction(BaseInteraction):
             if own_alt:
                 self.send_key_up("alt")
         time.sleep(0.12)
-        for key, expires in movement:
-            if expires is None or time.monotonic() < expires:
-                self._press_key(key, expires)
+        with self.lock:
+            for code, key, expires, can_move in movement:
+                if self._suspended.get(code) is ticket:
+                    del self._suspended[code]
+                    if expires is None or time.monotonic() < expires:
+                        self._press_key(key, expires, can_move=can_move)
 
     def delta(self, dx, dy, steps, delay):
-        with self.lock:
-            steps = max(1, steps, math.ceil(max(abs(dx), abs(dy)) / 450))
-            for i in range(1, steps + 1):
-                sx = round(dx * i / steps) - round(dx * (i - 1) / steps)
-                sy = round(dy * i / steps) - round(dy * (i - 1) / steps)
+        steps = max(1, steps, math.ceil(max(abs(dx), abs(dy)) / 450))
+        for i in range(1, steps + 1):
+            sx = round(dx * i / steps) - round(dx * (i - 1) / steps)
+            sy = round(dy * i / steps) - round(dy * (i - 1) / steps)
+            x, y = self.position
+            if not (0 <= x + sx < 1920 and 0 <= y + sy < 1080):
+                self._recenter_camera()
                 x, y = self.position
-                if not (0 <= x + sx < 1920 and 0 <= y + sy < 1080):
-                    self._recenter_camera()
-                    x, y = self.position
-                self.move(x + sx, y + sy)
-                time.sleep(delay)
+            self.move(x + sx, y + sy)
+            time.sleep(delay)
         return True
 
     def on_destroy(self):
@@ -257,6 +272,8 @@ class CloudInteraction(BaseInteraction):
                 self._call("release")
             self.keys.clear()
             self.key_deadlines.clear()
+            self._route_checks.clear()
+            self._suspended.clear()
             self._releasing_keys.clear()
             self.buttons.clear()
             self._releasing_buttons.clear()

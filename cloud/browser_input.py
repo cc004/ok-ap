@@ -9,9 +9,13 @@ from dataclasses import dataclass
 @dataclass
 class Press:
     fields: dict
+    stamp: float
+    owner: int
+    point: tuple
     expires: float | None
     timer: asyncio.TimerHandle | None = None
     releasing: bool = False
+    release_task: asyncio.Task | None = None
 
 
 class BrowserInput:
@@ -20,146 +24,162 @@ class BrowserInput:
         self.cdp = cdp
         self.lock = asyncio.Lock()
         self.held = {}
-        self.stamp = None
         self.closed = False
 
-    def _forget(self, control):
-        press = self.held.pop(control)
+    def _forget(self, control, press):
+        if self.held.get(control) is press:
+            del self.held[control]
         if press.timer:
             press.timer.cancel()
 
-    def _schedule(self, control, press, delay):
+    def _schedule(self, control, press, when):
         if press.timer:
             press.timer.cancel()
-        if self.closed:
+        if self.closed or when is None:
             return
 
         async def when_due():
-            async with self.lock:
-                if self.held.get(control) is press and press.timer is timer:
-                    with suppress(Exception):  # _release schedules a retry while the press is owned.
-                        await self._release(control, press)
+            if self.held.get(control) is press and press.timer is timer:
+                with suppress(Exception):  # A refused or ambiguous up gets a new retry.
+                    await self._release(control, press)
 
         loop = asyncio.get_running_loop()
-        timer = press.timer = loop.call_later(max(0., delay), lambda: loop.create_task(when_due()))
+        timer = press.timer = loop.call_later(max(0.0, when - time.monotonic()), lambda: loop.create_task(when_due()))
 
-    async def _receipt(self, direction, control, stamp):
-        return await self.page.evaluate("args => window.__okApReceived?.(...args)", [direction, control, stamp])
+    async def _receipt(self, action, control, token):
+        return await self.page.evaluate("args => window.__okApReceived?.(...args)", [action, control, token])
 
-    async def _release(self, control, press, args=None):
-        press.releasing = True
-        stamp = press.fields["timestamp"]
+    async def _release(self, control, press):
+        # Expiry runs even while a down/receipt holds the ordinary input lock.
+        if press.release_task is None:
+            press.releasing = True
+            press.release_task = asyncio.create_task(asyncio.wait_for(self._dispatch_up(control, press), 2))
+        return await asyncio.shield(press.release_task)
+
+    async def _dispatch_up(self, control, press):
         try:
-            state = await self.page.evaluate("args => window.__okApReleaseState?.(...args)", [control, stamp])
-            if state in ("delivered", "replaced", "unpressed"):
-                self._forget(control)
+            state = await self.page.evaluate(
+                "args => window.__okApReleaseState?.(...args)", [control, press.stamp, press.owner, *press.point]
+            )
+            if state in ("replaced", "unpressed"):
+                self._forget(control, press)
                 return True
-            if state != "ready":
+            if not state:
                 return False
-            fields = press.fields.copy()
-            active = [other.fields for other in self.held.values() if not other.releasing]
-            keys = {f.get("key") for f in active}
-            mods = sum(bit for key, bit in (("Alt", 1), ("Control", 2), ("Shift", 8)) if key in keys)
-            fields["modifiers"] = args["modifiers"] if args else mods
+            fields = {**press.fields, "timestamp": state["token"], "modifiers": state["modifiers"]}
             if control.startswith("key:"):
                 fields.pop("autoRepeat", None)
                 fields["type"] = "keyUp"
                 method = "Input.dispatchKeyEvent"
             else:
-                fields["type"] = "mouseReleased"
-                buttons = {f.get("button") for f in active}
-                mask = sum(bit for button, bit in (("left", 1), ("right", 2), ("middle", 4)) if button in buttons)
-                fields["buttons"] = args["buttons"] if args else mask
+                fields.update(type="mouseReleased", x=state["x"], y=state["y"], buttons=state["buttons"])
                 method = "Input.dispatchMouseEvent"
             await self.cdp.send(method, fields)
-            if not await self._receipt("up", control, stamp):
+            if not await self._receipt("up", control, state["token"]):
                 return False
-            self._forget(control)
+            self._forget(control, press)
             return True
         finally:
+            press.release_task = None
             if self.held.get(control) is press:
-                self._schedule(control, press, .15)
+                self._schedule(control, press, time.monotonic() + 0.15)
 
     async def send(self, op, fields, deadline):
         key = op == "key"
-        control = "key:" + fields["code"] if key else "mouse:" + fields.get("button", "")
         kind = fields["type"]
-        down = kind in ("keyDown", "mousePressed")
+        control = "key:" + fields["code"] if key else "mouse:" + fields.get("button", "")
+        if kind in ("keyUp", "mouseReleased"):
+            press = self.held.get(control)
+            return press is None or await self._release(control, press)
+        action = {"keyDown": "down", "mousePressed": "down", "mouseMoved": "move", "mouseWheel": "wheel"}.get(kind)
         keep = fields.pop("keepHeld", False)
-        if keep and not (key and down and deadline is not None):
+        if not action or (keep and not (key and action == "down" and deadline is not None)):
             return False
-        x, y = (0, 0) if key else (fields["x"], fields["y"])
+        point = (0, 0) if key else (fields["x"], fields["y"])
+        if not (0 <= point[0] < 1920 and 0 <= point[1] < 1080):
+            return False
+        if action in ("move", "wheel"):
+            control = "mouse"
         async with self.lock:
-            if self.closed:
-                return False
-            if kind in ("keyUp", "mouseReleased"):
-                press = self.held.get(control)
-                return press is None or await self._release(control, press, fields)
-            if not (down or kind in ("mouseMoved", "mouseWheel")) or not (0 <= x < 1920 and 0 <= y < 1080):
-                return False
-            while True:
-                point = await self.page.evaluate("args => window.__okApArm?.(...args)", [control if key else "mouse", x, y])
-                if not point:
+            while not self.closed:
+                until_ms = None if deadline is None else (time.time() + (deadline - time.monotonic())) * 1000
+                grant = await self.page.evaluate("args => window.__okApArm?.(...args)", [action, control, *point, until_ms])
+                if not grant or self.closed:
                     return False
-                px, py, stamp, pressed = point
-                if self.stamp != stamp:
-                    for old in list(self.held):
-                        self._forget(old)
-                    self.stamp = stamp
+                stamp, token = grant["stamp"], grant["token"]
+                for old, press in list(self.held.items()):
+                    if press.stamp != stamp:
+                        self._forget(old, press)
                 previous = self.held.get(control)
                 now = time.monotonic()
                 if deadline is not None and deadline <= now:
                     return None
-                if not down or not previous or not (keep or previous.releasing):
-                    break
-                if keep and pressed and not previous.releasing and (previous.expires is None or previous.expires > now):
+                if previous and (
+                    previous.releasing
+                    or grant.get("held") != previous.owner
+                    or (previous.expires is not None and previous.expires <= now)
+                ):
+                    if not await self._release(control, previous):
+                        return False
+                    continue
+                if previous and keep:
                     previous.expires = deadline
-                    self._schedule(control, previous, deadline - now)
+                    self._schedule(control, previous, deadline)
                     return True
-                if not await self._release(control, previous):
-                    return False
-            fields["timestamp"] = stamp
-            if not key:
-                fields.update(x=px, y=py)
-            method = "Input.dispatchKeyEvent" if key else "Input.dispatchMouseEvent"
-            if down:
-                if key and previous is None:
-                    fields["autoRepeat"] = False
-                press = self.held[control] = Press(fields, deadline)
-                receipt = None
-                try:
+                fields.update(timestamp=token, modifiers=grant["modifiers"])
+                if not key:
+                    fields.update(x=grant["x"], y=grant["y"], buttons=grant["buttons"])
+                method = "Input.dispatchKeyEvent" if key else "Input.dispatchMouseEvent"
+                if action != "down":
                     await self.cdp.send(method, fields)
-                    receipt = await self._receipt("down", control, stamp)
-                    return receipt is True
-                finally:
-                    if receipt is False:
-                        self._forget(control)
-                        if previous:
-                            self.held[control] = previous
-                    else:
-                        if previous and previous.timer:
-                            previous.timer.cancel()
-                        if receipt is not True:
-                            press.releasing = True
-                            self._schedule(control, press, 0)
-                        elif deadline is not None:
-                            self._schedule(control, press, deadline - time.monotonic())
+                    if not await self._receipt(action, control, token):
+                        return False
+                    if action == "move":
+                        for name, button in self.held.items():
+                            if name.startswith("mouse:") and not button.releasing:
+                                button.point = point
+                    return True
+
+                if key:
+                    fields["autoRepeat"] = previous is not None
+                return await self._down(method, control, fields, stamp, point, deadline, previous)
+            return False
+
+    async def _down(self, method, control, fields, stamp, point, deadline, previous):
+        token = fields["timestamp"]
+        press = previous or Press(fields, stamp, token, point, deadline)
+        self.held[control] = press
+        # A repeat must not extend the previous lease until it is confirmed.
+        if previous is None or (deadline is not None and (press.expires is None or deadline < press.expires)):
+            press.expires = deadline
+            self._schedule(control, press, deadline)
+        receipt = None
+        try:
             await self.cdp.send(method, fields)
-            if kind == "mouseMoved":
-                for name, button in self.held.items():
-                    if name.startswith("mouse:") and not button.releasing:
-                        button.fields.update(x=px, y=py)
-            return True
+            receipt = await self._receipt("down", control, token)
+            if (
+                press.releasing
+                or self.held.get(control) is not press
+                or (press.expires is not None and time.monotonic() >= press.expires)
+            ):
+                return None if deadline is not None else False
+            if receipt is True and previous:
+                press.expires = deadline
+                self._schedule(control, press, deadline)
+            return receipt is True
+        finally:
+            ambiguous = receipt is None or (receipt is False and previous is None)
+            if ambiguous and self.held.get(control) is press and not press.releasing:
+                press.releasing = True
+                self._schedule(control, press, time.monotonic())
 
     async def release_all(self, *, closing=False):
-        async with self.lock:
-            self.closed |= closing
-            first_error = None
-            for control, press in list(self.held.items()):
-                try:
-                    await self._release(control, press)
-                except Exception as exc:
-                    first_error = first_error or exc
-            if first_error and not closing:
-                raise first_error
-            return not self.held
+        self.closed |= closing
+        results = await asyncio.gather(
+            *(self._release(k, p) for k, p in list(self.held.items())), return_exceptions=True
+        )
+        if not closing:
+            for result in results:
+                if isinstance(result, Exception):
+                    raise result
+        return not self.held

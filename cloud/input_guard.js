@@ -1,37 +1,44 @@
 (() => {
+  function rectangle(el) {
+    const video = el.tagName === 'VIDEO';
+    const w = video ? el.videoWidth : el.width, h = video ? el.videoHeight : el.height;
+    let {x,y,width,height} = el.getBoundingClientRect();
+    if (getComputedStyle(el).objectFit === 'contain') {
+      const aspect = w && h ? w/h : 16/9;
+      const fitted = Math.min(width, height*aspect);
+      x += (width-fitted)/2; y += (height-fitted/aspect)/2; width=fitted; height=fitted/aspect;
+    }
+    if (width < 16 || height < 9 || Math.abs(width/height - 16/9) > .025 ||
+        x < -.5 || y < -.5 || x+width > innerWidth+.5 || y+height > innerHeight+.5) return null;
+    return {x,y,width,height};
+  }
   function surface() {
-    if (location.origin !== 'https://azurpromilia.manjuu.com' ||
+    if (window !== top || location.origin !== 'https://azurpromilia.manjuu.com' ||
         !/^\/cloudgame\/play\/?$/.test(location.pathname)) return null;
     const host = document.getElementById('gameVideo');
     const el = host?.querySelector('video#WelinkGameVideo,canvas#WelinkGameVideo');
     if (!el) return null;
     const video = el.tagName === 'VIDEO';
-    if (video && (el.readyState < 2 || el.paused || !el.videoWidth)) return null;
+    if (video && (el.readyState < 2 || el.paused)) return null;
     const w = video ? el.videoWidth : el.width, h = video ? el.videoHeight : el.height;
-    if (!w || !h || Math.abs(w/h - 16/9) > 0.025) return null;
-    let {x,y,width,height} = el.getBoundingClientRect();
-    if (getComputedStyle(el).objectFit === 'contain') {
-      const k = Math.min(width/w,height/h);
-      x += (width-w*k)/2; y += (height-h*k)/2; width=w*k; height=h*k;
-    }
-    if (width < 16 || height < 9 || Math.abs(width/height - 16/9) > .025 ||
-        x < -.5 || y < -.5 || x+width > innerWidth+.5 || y+height > innerHeight+.5 ||
-        !host.contains(document.elementFromPoint(x+width/2,y+height/2))) return null;
-    return {el,host,x,y,width,height};
+    const rect = rectangle(el);
+    if (!w || !h || Math.abs(w/h - 16/9) > .025 || !rect ||
+        !host.contains(document.elementFromPoint(rect.x+rect.width/2, rect.y+rect.height/2))) return null;
+    return {el,host,...rect};
   }
   const newStamp = () => {
     const [seconds, millis] = crypto.getRandomValues(new Uint32Array(2));
-    return 4102444800 + seconds + millis % 1000 / 1000; // Unix seconds after 2100-01-01
+    return 4102444800 + seconds + millis % 1000 / 1000;
   };
-  let stamp = newStamp(), lastSurface;
-  const grants = new Map();
-  const pressed = new Map(), receipts = new Set();
+  // The surface stamp owns a hold. Each dispatch has a distinct CDP timestamp
+  // so a new attempt cannot consume an earlier receipt on that surface.
+  let stamp = newStamp(), sequence = stamp, lastSurface;
+  const grants = new Map(), pressed = new Map();
   function currentSurface() {
     const s = surface();
     if (s) {
       if (lastSurface && (s.el !== lastSurface.el || s.host !== lastSurface.host)) {
-        stamp = newStamp();
-        grants.clear(); pressed.clear(); receipts.clear();
+        stamp = newStamp(); grants.clear(); pressed.clear();
       }
       lastSurface = s;
     }
@@ -39,7 +46,7 @@
   }
   Object.defineProperty(window, '__okApSurface', {value:() => {
     const s = currentSurface();
-    return window === top && s ? {...s, stamp} : null;
+    return s ? {...s, stamp} : null;
   }});
   Object.defineProperty(window, '__okApResume', {value:() => {
     if (window !== top || location.origin !== 'https://azurpromilia.manjuu.com' ||
@@ -51,70 +58,132 @@
   }});
   Object.defineProperty(window, '__okApText', {value:text => {
     const s = currentSurface();
-    return window === top && !!s && s.host.contains(document.activeElement) && document.execCommand('insertText', false, text);
+    return !!s && s.host.contains(document.activeElement) && document.execCommand('insertText', false, text);
   }});
   const editable = el => el?.closest('input,textarea,[contenteditable],iframe');
   const keyTarget = (host, el) => el && !editable(el) && !el.closest('button,a[href]') &&
     (el === document.body || el === document.documentElement || host.contains(el));
-  const canRelease = (id, token) => {
-    const g = pressed.get(id), focus = document.activeElement;
-    if (token !== stamp || !g || location.pathname !== g.path ||
-        document.getElementById('gameVideo') !== g.host || !g.host.contains(g.el) ||
-        !g.target.isConnected || editable(g.target) || editable(focus)) return false;
-    const current = g.host.querySelector('video#WelinkGameVideo,canvas#WelinkGameVideo');
-    if (current && current !== g.el) return false;
-    return focus === g.focus || keyTarget(g.host, focus) || (id.startsWith('mouse:') && focus === g.target);
+  const sameSurface = g => location.pathname === g.path && document.getElementById('gameVideo') === g.host &&
+    g.host.querySelector('video#WelinkGameVideo,canvas#WelinkGameVideo') === g.el;
+  const safeFocus = g => !editable(document.activeElement) && (document.activeElement === g.focus ||
+    keyTarget(g.host, document.activeElement) || document.activeElement === g.target);
+  const dragTarget = (g, hit) => !!hit && g.host.contains(hit) && g.target.contains(hit) && !editable(hit);
+  const project = (r, px, py) => [r.x+r.width*px/1920, r.y+r.height*py/1080];
+  const atPoint = (r, g, e) => {
+    if (!r) return false;
+    const [x,y] = project(r,g.px,g.py);
+    return Math.abs(e.clientX-x) <= 1 && Math.abs(e.clientY-y) <= 1;
   };
-  Object.defineProperty(window, '__okApReleaseState', {value:(id, token) => {
+  const slot = (action, id) => action === 'up' ? 'up:'+id : id.startsWith('key:') ? id : 'mouse';
+  const modifiers = (add, remove) => {
+    let mask = 0;
+    for (const id of [...pressed.keys(), add]) {
+      if (!id || id === remove) continue;
+      if (/^key:Control(Left|Right)$/.test(id)) mask |= 2;
+      if (/^key:Alt(Left|Right)$/.test(id)) mask |= 1;
+      if (/^key:Shift(Left|Right)$/.test(id)) mask |= 8;
+    }
+    return mask;
+  };
+  const buttons = (add, remove) => {
+    let mask = 0;
+    for (const [id,bit] of [['mouse:left',1],['mouse:right',2],['mouse:middle',4]])
+      if (id !== remove && (id === add || pressed.has(id))) mask |= bit;
+    return mask;
+  };
+  function arm(action, id, grant, x, y) {
+    const token = ++sequence;
+    const g = {...grant, token, action, id, result:null, notify:null};
+    grants.set(slot(action,id), g);
+    const add = action === 'down' ? id : null, remove = action === 'up' ? id : null;
+    return {x,y,stamp,token,held:pressed.get(id)?.token,modifiers:modifiers(add,remove),buttons:buttons(add,remove)};
+  }
+  Object.defineProperty(window, '__okApArm', {value:(action, id, px, py, until) => {
+    const s = currentSurface();
+    if (!s) return null;
+    const key = id.startsWith('key:'), focus = document.activeElement;
+    const [x,y] = project(s,px,py);
+    const target = key ? focus : document.elementFromPoint(x,y);
+    if (!target || editable(target) || !(key ? keyTarget(s.host,target) : s.host.contains(target))) return null;
+    if (action === 'move' && [...pressed.values()].some(g =>
+        g.id.startsWith('mouse:') && (!sameSurface(g) || !safeFocus(g) || !dragTarget(g,target)))) return null;
+    return arm(action,id,{el:s.el,host:s.host,focus,target,path:location.pathname,px,py,until},x,y);
+  }});
+  Object.defineProperty(window, '__okApReleaseState', {value:(id, surfaceStamp, owner, px, py) => {
     currentSurface();
-    if (token !== stamp) return 'replaced';
-    if (receipts.has('up' + id)) return 'delivered';
-    if (!pressed.has(id)) {
-      grants.delete(id.startsWith('mouse:') ? 'mouse' : id);
-      return 'unpressed';
+    if (surfaceStamp !== stamp) return 'replaced';
+    const pending = grants.get(slot('down',id));
+    const g = pressed.get(id);
+    if (pending?.id === id && pending.action === 'down' && (pending.token === owner || g?.token === owner))
+      grants.delete(slot('down',id));
+    if (!g || g.token !== owner) return 'unpressed';
+    if (!sameSurface(g) || !g.target.isConnected || (id.startsWith('mouse:') && !g.host.contains(g.target))) {
+      pressed.delete(id);
+      return 'replaced';
     }
-    return canRelease(id, token) ? 'ready' : null;
+    if (editable(g.target) || !safeFocus(g)) return null;
+    if (id.startsWith('key:')) return arm('up',id,{...g,owner},0,0);
+    const r = rectangle(g.el);
+    if (!r) return null;
+    // The last confirmed point may have been covered since the move. The
+    // original down point is also safe if it still hits the original target.
+    for (const [lx,ly] of [[px,py],[g.px,g.py]]) {
+      const [x,y] = project(r,lx,ly);
+      if (dragTarget(g,document.elementFromPoint(x,y))) return arm('up',id,{...g,owner,px:lx,py:ly},x,y);
+    }
+    return null;
   }});
-  Object.defineProperty(window, '__okApReceived', {value:(action, id, token) => {
-    if (token !== stamp) return null;
-    return action === 'up' ? receipts.has('up' + id) : receipts.delete('down' + id);
+  Object.defineProperty(window, '__okApReceived', {value:async (action,id,token) => {
+    const g = grants.get(slot(action,id));
+    if (!g || g.token !== token || g.action !== action) return null;
+    if (g.result === null) {
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 450);
+        g.notify = () => { clearTimeout(timer); resolve(); };
+      });
+    }
+    if (g.result === null && grants.get(slot(action,id)) === g) grants.delete(slot(action,id));
+    return g.result;
   }});
-  Object.defineProperty(window, '__okApArm', {value:(id, px, py) => {
-    const s = currentSurface();
-    if (!s || window !== top) return null;
-    const focus = document.activeElement;
-    const x = s.x + s.width*px/1920, y = s.y + s.height*py/1080;
-    const target = id === 'mouse' ? document.elementFromPoint(x,y) : focus;
-    if (!target || editable(target) || !(id === 'mouse' ? s.host.contains(target) : keyTarget(s.host, target))) return null;
-    grants.set(id, {el:s.el, host:s.host, focus, target, path:location.pathname});
-    return [x,y,stamp,pressed.has(id)];
-  }});
+  const primary = {down:['keydown','mousedown'],up:['keyup','mouseup'],move:['mousemove'],wheel:['wheel']};
   function guard(e) {
-    if (!e.isTrusted || e.timeStamp < performance.now() + 3600000) return;
-    const key = e instanceof KeyboardEvent;
-    const id = key ? 'key:' + e.code : 'mouse:' + ['left','middle','right'][e.button];
-    const up = ['keyup','mouseup','pointerup'].includes(e.type);
+    if (!e.isTrusted || e.timeStamp < performance.now()+3600000) return;
+    const eventTime = performance.timeOrigin+e.timeStamp;
     const s = currentSurface();
-    const grant = up ? pressed.get(id) : grants.get(key ? id : 'mouse');
-    let allowed;
-    if (up) {
-      allowed = canRelease(id, stamp) && (key ? keyTarget(grant.host, e.target) &&
-        e.target === document.activeElement : e.composedPath().includes(grant.target));
-    } else {
-      allowed = grant && s && s.el === grant.el && e.composedPath().includes(grant.target) &&
-        (key ? grant.focus === document.activeElement && keyTarget(s.host, e.target)
-             : grant.target === document.elementFromPoint(e.clientX,e.clientY));
-    }
-    if (allowed && Math.abs(performance.timeOrigin + e.timeStamp - stamp*1000) < 25) {
-      if (e.type === 'keydown' || e.type === 'mousedown') {
-        pressed.set(id, grant);
-        receipts.delete('up' + id);
-        receipts.add('down' + id);
-      } else if (e.type === 'keyup' || e.type === 'mouseup') {
-        pressed.delete(id);
-        receipts.add('up' + id);
+    const g = [...grants.values()].find(v => Math.abs(eventTime-v.token*1000)<25);
+    const key = e instanceof KeyboardEvent;
+    let allowed = false;
+    if (g) {
+      if (g.action === 'up') {
+        allowed = sameSurface(g) && safeFocus(g) && (key ?
+          g.id === 'key:'+e.code && keyTarget(g.host,e.target) && e.target === document.activeElement :
+          atPoint(rectangle(g.el),g,e) && dragTarget(g,document.elementFromPoint(e.clientX,e.clientY)) &&
+          e.composedPath().includes(g.target));
+        if (primary.up.includes(e.type) || e.type === 'pointerup') allowed &&= pressed.get(g.id)?.token === g.owner;
+      } else {
+        allowed = s?.el === g.el && e.composedPath().includes(g.target) && (key ?
+          g.id === 'key:'+e.code && g.focus === document.activeElement && keyTarget(s.host,e.target) :
+          atPoint(s,g,e) && g.target === document.elementFromPoint(e.clientX,e.clientY));
+        if (allowed && g.action === 'move') allowed = [...pressed.values()].every(p =>
+          !p.id.startsWith('mouse:') || (safeFocus(p) && dragTarget(p,e.target)));
       }
-      Object.defineProperty(e, 'timeStamp', {value:performance.now()});
+      const mask = (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.shiftKey ? 8 : 0);
+      const add = g.action === 'down' ? g.id : null, remove = g.action === 'up' ? g.id : null;
+      if (g.action === 'down' && g.until != null && Date.now() >= g.until) allowed = false;
+      allowed &&= mask === modifiers(add,remove);
+      if (!key && (g.action === 'down' || g.action === 'up') && /(?:down|up)$/.test(e.type))
+        allowed &&= g.id === 'mouse:' + ['left','middle','right'][e.button];
+      if (!key && primary[g.action].includes(e.type)) allowed &&= e.buttons === buttons(add,remove);
+      if (allowed && g.action === 'down' && e.type === 'pointerdown' && !pressed.has(g.id)) pressed.set(g.id,g);
+      if (primary[g.action].includes(e.type)) {
+        if (allowed && g.action === 'down' && !pressed.has(g.id)) pressed.set(g.id,g);
+        if (allowed && g.action === 'up') pressed.delete(g.id);
+        g.result = !!allowed;
+        g.notify?.();
+      }
+    }
+    if (allowed) {
+      Object.defineProperty(e,'timeStamp',{value:performance.now()});
       return;
     }
     e.preventDefault();

@@ -15,6 +15,11 @@
   const track = new MediaStreamTrackGenerator({kind:'video'});
   const writer = track.writable.getWriter();
   video.srcObject = new MediaStream([track]);
+  const decoy = document.createElement('video');
+  decoy.muted = decoy.autoplay = true;
+  decoy.style = 'position:fixed;inset:0;width:100vw;height:100vh;z-index:-1;pointer-events:none';
+  decoy.srcObject = new MediaStream([track.clone()]);
+  document.body.append(decoy);
   const events = [];
   let position = 0, walking = false, frameNo = 0;
   async function draw() {
@@ -30,7 +35,7 @@
   for (const kind of ['keydown', 'keyup', 'mousedown', 'mouseup', 'wheel']) {
     window.addEventListener(kind, e => {
       const r = video.getBoundingClientRect();
-      events.push({kind, code:e.code, trusted:e.isTrusted, target:e.target.tagName,
+      events.push({kind, code:e.code, ctrl:e.ctrlKey, trusted:e.isTrusted, target:e.target.tagName,
                    x:Math.round((e.clientX-r.x)*1920/r.width), y:Math.round((e.clientY-r.y)*1080/r.height)});
       if (e.code === 'KeyW') walking = kind === 'keydown';
     });

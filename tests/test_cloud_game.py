@@ -1,4 +1,5 @@
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -335,6 +336,40 @@ class CloudTests(unittest.TestCase):
             task.hwnd.hwnd = 101
             executor.exit_event.set()
             self.assertFalse(RouteNavigationMixin._can_drive(task))
+
+    def test_camera_wrap_observes_route_cancel_and_an_explicit_stop_during_recenter(self):
+        session = Mock()
+        device = CloudInteraction(SimpleNamespace(session=session, connected=lambda: True), None)
+        for explicit_stop in (False, True):
+            with self.subTest(explicit_stop=explicit_stop):
+                can_move = threading.Event()
+                can_move.set()
+                device.hold_route_key("w", time.monotonic() + 5, can_move=can_move.is_set)
+                device.position = (1890, 540)
+                session.call.reset_mock()
+                paused, resume = threading.Event(), threading.Event()
+
+                def pause(duration, paused=paused, resume=resume):
+                    if duration == .18:
+                        paused.set()
+                        resume.wait(2)
+
+                with patch("src.interaction.cloud_game.time.sleep", side_effect=pause):
+                    worker = threading.Thread(target=device.delta, args=(100, 0, 1, 0))
+                    worker.start()
+                    try:
+                        self.assertTrue(paused.wait(1))
+                        if explicit_stop:
+                            device.send_key_up("w")
+                            self.assertTrue(worker.is_alive())
+                        else:
+                            can_move.clear()
+                    finally:
+                        resume.set()
+                        worker.join(2)
+                self.assertFalse(worker.is_alive())
+                self.assertFalse(any(c.kwargs.get("code") == "KeyW" and c.kwargs["type"] == "keyDown"
+                                     for c in session.call.call_args_list))
 
     def test_keyboard_layout(self):
         self.assertEqual(key_fields("w"), ("w", "KeyW", 87))

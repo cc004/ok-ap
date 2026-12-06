@@ -110,7 +110,7 @@ class RouteKeys:
                 if key not in wanted:
                     continue
                 if self.hold_route_key is not None:
-                    accepted = self.hold_route_key(key, self.until)
+                    accepted = self.hold_route_key(key, self.until, can_move=self.can_move)
                 elif key not in self.held:
                     accepted = self.interaction.send_key_down(key, activate=False)
                 else:

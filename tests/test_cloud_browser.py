@@ -1,8 +1,10 @@
+import asyncio
 import os
 import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -17,6 +19,32 @@ from src.interaction import mouse
 from src.interaction.cloud_game import CloudCapture, CloudInteraction
 from src.route.navigation import RouteKeys
 from src.route.store import RoutePose
+
+FIXTURE_ORIGIN = "https://ap-fixture.invalid"
+
+
+class OfflineBrowser(browser.BrowserSession):
+    def evaluate(self, script):
+        return self._run(self.page.evaluate(script))
+
+    async def _open_lobby(self):
+        self.requests, self.messages = [], []
+        self.page.on("console", lambda msg: self.messages.append(msg.text) if msg.type == "error" else None)
+        self.page.on("pageerror", lambda error: self.messages.append(str(error)))
+        fixture = (Path(__file__).parent / "fixtures/browser-stream.html").read_text(encoding="utf-8")
+
+        async def respond(route):
+            url = route.request.url
+            self.requests.append(url)
+            if url == FIXTURE_ORIGIN + "/cloudgame/play":
+                await route.fulfill(content_type="text/html", body=fixture)
+            elif url == FIXTURE_ORIGIN + "/cloudgame":
+                await route.fulfill(content_type="text/html", body="<title>Offline lobby</title><button>开始游戏</button>")
+            else:
+                await route.abort()
+
+        await self.browser.route("**/*", respond)
+        await self.page.goto(FIXTURE_ORIGIN + "/cloudgame")
 
 
 class BrowserTests(unittest.TestCase):
@@ -41,25 +69,7 @@ class BrowserTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("OK_AP_CLOUD_TEST") == "1", "requires Windows with Microsoft Edge")
     def test_minimized_upstream_stream_and_route_input_offline(self):
-        origin = "https://ap-fixture.invalid"
-        fixture = (Path(__file__).parent / "fixtures/browser-stream.html").read_text(encoding="utf-8")
-        requests = []
-        messages = []
-
-        class OfflineBrowser(browser.BrowserSession):
-            async def _open_lobby(self):
-                self.page.on("console", lambda msg: messages.append(msg.text.split("failed: ")[-1]) if msg.type == "error" else None)
-                async def respond(route):
-                    url = route.request.url
-                    requests.append(url)
-                    if url == origin + "/cloudgame/play":
-                        await route.fulfill(content_type="text/html", body=fixture)
-                    elif url == origin + "/cloudgame":
-                        await route.fulfill(content_type="text/html", body="<title>Offline lobby</title><button>开始游戏</button>")
-                    else:
-                        await route.abort()
-                await self.browser.route("**/*", respond)
-                await self.page.goto(origin + "/cloudgame")
+        origin = FIXTURE_ORIGIN
 
         # The browser has a fresh profile. Both possible pages use a reserved
         # test domain and are fulfilled in memory before any network request.
@@ -89,7 +99,7 @@ class BrowserTests(unittest.TestCase):
                         self.assertGreater(frame[20, 20, 1], 80, "The game must fill the 1080p output")
                         colors.add(frame[440, 995, 0] > frame[440, 995, 2])
                     time.sleep(.04)
-                self.assertEqual(len(colors), 2, (requests, messages))
+                self.assertEqual(len(colors), 2, (session.requests, session.messages))
                 # The executor waits a second after a failed read. A live stream must
                 # recover on its next request even when captures are spaced that far apart.
                 time.sleep(1.)
@@ -213,6 +223,245 @@ class BrowserTests(unittest.TestCase):
                 device.send_key("z")
                 self.assertEqual(session._run(session.page.evaluate("events.filter(e => e.code === 'KeyZ').map(e => e.kind)")),
                                  ["keydown", "keyup"])
-                self.assertTrue(all(url.startswith(origin + "/") for url in requests), requests)
+                self.assertTrue(all(url.startswith(origin + "/") for url in session.requests), session.requests)
             finally:
                 session.close()
+
+    def open_offline_game(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(browser, "GUARD", browser.GUARD.replace(browser.ORIGIN, FIXTURE_ORIGIN)))
+        self.enterContext(patch.object(browser, "ORIGIN", FIXTURE_ORIGIN))
+        session = OfflineBrowser(tmp)
+        self.addCleanup(session.close)
+        session.start_browser()
+        session._run(session.page.goto(FIXTURE_ORIGIN + "/cloudgame/play"))
+        session._run(session.page.wait_for_function("!!window.__okApSurface()", polling=30))
+        window = SimpleNamespace(hwnd=session.hwnd)
+        capture = CloudCapture(window, threading.Event(), session)
+        self.assertEqual(session._run(session._install_tap_async())[0], "ok", session.messages)
+        return session, capture, CloudInteraction(capture, window)
+
+    @unittest.skipUnless(os.environ.get("OK_AP_CLOUD_TEST") == "1", "requires Windows with Microsoft Edge")
+    def test_direct_route_renewal_expires_once_while_capture_is_blocked(self):
+        session, capture, device = self.open_offline_game()
+        first = time.monotonic() + .55
+        self.assertTrue(device.hold_route_key("w", first))
+        self.assertTrue(device.hold_route_key("w", first + .6))
+        entered, resume = threading.Event(), threading.Event()
+
+        def block():
+            entered.set()
+            resume.wait(4)
+
+        with ThreadPoolExecutor(1) as pool, patch.object(session._webrtc, "request", side_effect=block):
+            reader = pool.submit(capture.get_frame)
+            try:
+                self.assertTrue(entered.wait(2))
+                time.sleep(max(0, first + .12 - time.monotonic()))
+                self.assertTrue(session._run(session.page.evaluate("walking")))
+                session._run(session.page.wait_for_function("!walking", polling=20, timeout=1800))
+                self.assertGreaterEqual(time.monotonic(), first + .6)
+                self.assertFalse(reader.done())
+                device.send_key_up("w")
+                self.assertEqual(session._run(session.page.evaluate("events.filter(e => e.code === 'KeyW').map(e => e.kind)")),
+                                 ["keydown", "keyup"])
+            finally:
+                resume.set()
+
+    @unittest.skipUnless(os.environ.get("OK_AP_CLOUD_TEST") == "1", "requires Windows with Microsoft Edge")
+    def test_down_receipt_can_arrive_after_browser_release(self):
+        session, _, device = self.open_offline_game()
+        entered, resume = threading.Event(), threading.Event()
+        original = session.inputs._receipt
+
+        async def delayed(action, control, token):
+            result = await original(action, control, token)
+            if action == "down":
+                self.assertIs(result, True)
+                entered.set()
+                await asyncio.to_thread(resume.wait, 4)
+            return result
+
+        with (ThreadPoolExecutor(1) as pool, patch.object(session.inputs, "_receipt", side_effect=delayed),
+              RouteKeys(device, lambda: True) as keys):
+            pending = pool.submit(keys.set, "w")
+            try:
+                self.assertTrue(entered.wait(2))
+                session._run(session.page.wait_for_function("events.some(e => e.kind === 'keyup')", polling=20, timeout=2400))
+                self.assertFalse(pending.done())
+            finally:
+                resume.set()
+            pending.result(2)
+            self.assertFalse(keys.held)
+        self.assertFalse(device.keys)
+        self.assertFalse(session._run(session.page.evaluate("walking")))
+
+        # If dispatch itself is delayed, expiry must revoke its grant before
+        # the late keyDown can reach the game.
+        entered.clear()
+        resume.clear()
+        dispatch = session.inputs.cdp.send
+
+        async def delayed_dispatch(method, fields):
+            if fields.get("type") == "keyDown":
+                entered.set()
+                await asyncio.to_thread(resume.wait, 4)
+            return await dispatch(method, fields)
+
+        async def wait_for_expiry():
+            while "key:KeyW" in session.inputs.held:
+                await asyncio.sleep(.015)
+
+        session.evaluate("events.length = 0")
+        with ThreadPoolExecutor(1) as pool, patch.object(session.inputs.cdp, "send", side_effect=delayed_dispatch):
+            pending = pool.submit(device.hold_route_key, "w", time.monotonic() + .4)
+            try:
+                self.assertTrue(entered.wait(2))
+                session._run(wait_for_expiry(), timeout=2)
+                self.assertFalse(pending.done())
+            finally:
+                resume.set()
+            self.assertFalse(pending.result(2))
+        self.assertEqual(session.evaluate("events.filter(e => e.code === 'KeyW')"), [])
+
+    @unittest.skipUnless(os.environ.get("OK_AP_CLOUD_TEST") == "1", "requires Windows with Microsoft Edge")
+    def test_drag_reflow_and_matching_move_wheel_receipts(self):
+        session, _, device = self.open_offline_game()
+        evaluate = session.evaluate
+        device.mouse_down(300, 400)
+        device.move(1300, 650)
+        evaluate("document.querySelector('#gameVideo').style.width = '50vw'")
+        device.mouse_up()
+        up = evaluate("events.find(e => e.kind === 'mouseup')")
+        self.assertEqual(up["target"], "VIDEO")
+        self.assertAlmostEqual(up["x"], 1300, delta=3)
+        self.assertAlmostEqual(up["y"], 650, delta=3)
+
+        device.mouse_down(300, 400)
+        evaluate("""() => { const child = document.createElement('div'); child.id='sibling';
+          child.style='position:absolute;right:0;bottom:0;width:40%;height:100%'; video.parentNode.append(child); }""")
+        with self.assertRaises(RuntimeError):
+            device.move(1700, 500)
+        self.assertEqual(device.position, (300, 400))
+        device.mouse_up()
+        evaluate("document.querySelector('#sibling').remove()")
+
+        evaluate("""() => { const child = document.createElement('div'); child.id = 'retired';
+          child.style = 'position:absolute;inset:0'; video.parentNode.append(child); }""")
+        device.mouse_down(300, 400)
+        before = evaluate("events.filter(e => e.kind === 'mouseup').length")
+        evaluate("document.querySelector('#retired').remove()")
+        device.mouse_up()
+        self.assertEqual(evaluate("events.filter(e => e.kind === 'mouseup').length"), before)
+        device.click(300, 400, down_time=0)
+        self.assertEqual(evaluate("events.filter(e => e.kind === 'mouseup').at(-1).target"), "VIDEO")
+
+        dispatch = session.inputs.cdp.send
+        for kind in ("mouseMoved", "mouseWheel"):
+            async def covered(method, fields, expected=kind):
+                if fields.get("type") == expected:
+                    await session.page.evaluate("""() => { const el = document.createElement('div'); el.id='cover';
+                      el.style='position:fixed;inset:0'; document.body.append(el); }""")
+                return await dispatch(method, fields)
+
+            with patch.object(session.inputs.cdp, "send", side_effect=covered), self.assertRaises(RuntimeError):
+                if kind == "mouseMoved":
+                    device.move(700, 550)
+                else:
+                    device.scroll(300, 400, 1)
+            self.assertEqual(device.position, (300, 400))
+            evaluate("document.querySelector('#cover').remove()")
+        device.scroll(450, 550, 1)
+        self.assertEqual(evaluate("events.filter(e => e.kind === 'wheel').length"), 1)
+
+    @unittest.skipUnless(os.environ.get("OK_AP_CLOUD_TEST") == "1", "requires Windows with Microsoft Edge")
+    def test_game_track_is_bound_before_reading_and_canvas_uses_its_own_track(self):
+        session, capture, _ = self.open_offline_game()
+        evaluate = session.evaluate
+        session._run(session.page.wait_for_function("decoy.videoWidth > 0"))
+        self.assertTrue(evaluate("decoy.getBoundingClientRect().width > video.getBoundingClientRect().width"))
+        self.assertTrue(evaluate("__okWebRtcTap.source === video.srcObject.getVideoTracks()[0]"))
+        self.assertTrue(evaluate("__okWebRtcTap.element === video && !(__okWebRtcTap.ws instanceof window.WebSocket)"))
+        permission = "async () => (await navigator.permissions.query({name:'loopback-network'})).state"
+        self.assertNotEqual(evaluate(permission), "granted")
+        evaluate("() => { canvas.width = 1920; canvas.height = 1080; }")
+        session._run(session.page.wait_for_function("video.videoWidth === 1920 && __okApStream()?.at(-1) != null", polling=30))
+        frame = capture.get_frame()
+        self.assertIsNotNone(frame)
+        self.assertEqual(frame.shape[:2], (1080, 1920))
+        evaluate("""() => { canvas.id = video.id; canvas.style.width = '100%'; video.replaceWith(canvas); }""")
+        self.assertEqual(session._run(session._install_tap_async())[0], "ok")
+        self.assertTrue(evaluate("__okWebRtcTap.element === canvas && __okWebRtcTap.source.canvas === canvas"))
+        session._run(session.page.goto(FIXTURE_ORIGIN + "/cloudgame"))
+        self.assertNotEqual(evaluate(permission), "granted")
+
+    @unittest.skipUnless(os.environ.get("OK_AP_CLOUD_TEST") == "1", "requires Windows with Microsoft Edge")
+    def test_modifier_masks_and_ambiguous_down_receipts(self):
+        session, _, device = self.open_offline_game()
+        evaluate = session.evaluate
+        device.send_key_down("ctrl", max_hold=.5)
+        device.send_key("a", down_time=0)
+        session._run(session.page.wait_for_function("events.some(e => e.code === 'ControlLeft' && e.kind === 'keyup')"))
+        device.send_key("b", down_time=0)
+        device.click(480, 400, down_time=0)
+        self.assertEqual(evaluate("events.filter(e => ['KeyA','KeyB'].includes(e.code) && e.kind==='keydown').map(e=>e.ctrl)"),
+                         [True, False])
+        self.assertFalse(evaluate("events.find(e=>e.kind==='mousedown').ctrl"))
+        device.send_key_up("ctrl")
+
+        dispatch, receipt = session.inputs.cdp.send, session.inputs._receipt
+
+        async def unread(action, control, token):
+            if action == "down":
+                raise RuntimeError("lost receipt")
+            return await receipt(action, control, token)
+
+        with patch.object(session.inputs, "_receipt", side_effect=unread), self.assertRaisesRegex(RuntimeError, "lost receipt"):
+            device.send_key_down("u")
+        session._run(session.page.wait_for_function("events.some(e => e.code === 'KeyU' && e.kind === 'keyup')"))
+
+        async def change_focus(method, fields):
+            if fields.get("type") == "keyDown":
+                await session.page.evaluate("document.body.appendChild(document.createElement('input')).focus()")
+            return await dispatch(method, fields)
+
+        with patch.object(session.inputs.cdp, "send", side_effect=change_focus), self.assertRaises(RuntimeError):
+            device.send_key_down("u")
+        self.assertNotIn("KeyU", device.keys)
+        self.assertEqual(evaluate("events.filter(e => e.code === 'KeyU').map(e => e.kind)"), ["keydown","keyup"])
+
+    def test_outer_timeout_cancels_submission_on_a_stalled_loop(self):
+        session = browser.BrowserSession(".")
+        self.addCleanup(session.close)
+        stalled, resume, executed = threading.Event(), threading.Event(), threading.Event()
+
+        def stall():
+            stalled.set()
+            resume.wait(3)
+
+        async def operation():
+            executed.set()
+
+        session.loop.call_soon_threadsafe(stall)
+        try:
+            self.assertTrue(stalled.wait(1))
+            with self.assertRaises(TimeoutError):
+                session._run(operation(), timeout=.05)
+        finally:
+            resume.set()
+        session._run(asyncio.sleep(0))
+        self.assertFalse(executed.is_set())
+        parked = threading.Event()
+
+        async def wait_for_close(*_):
+            parked.set()
+            await asyncio.Event().wait()
+
+        with ThreadPoolExecutor(1) as pool, patch.object(session, "_call", side_effect=wait_for_close):
+            pending = pool.submit(session.call, "release")
+            self.assertTrue(parked.wait(1))
+            session.close()
+            with self.assertRaises(ConnectionError):
+                pending.result(1)
+        with self.assertRaises(ConnectionError):
+            session.call("release")
