@@ -10,11 +10,12 @@ from ok.device.interaction import BaseInteraction
 
 class CloudCapture(BaseCaptureMethod):
     name = "CloudStream"
+    exit_event: threading.Event
 
-    def __init__(self, window, exit_event, session):
+    def __init__(self, window, exit_event: threading.Event | None, session):
         super().__init__()
         self.hwnd_window = window
-        self.exit_event = exit_event
+        self.exit_event = exit_event if exit_event is not None else threading.Event()
         self.session = session
         self._size = (1920, 1080)
 
@@ -193,7 +194,7 @@ class CloudInteraction(BaseInteraction):
                 self._mouse("mouseReleased", *self.position, key, clickCount=1)
                 self._releasing_buttons.remove(key)
 
-    def click(self, x=-1, y=-1, move_back=False, name=None, down_time=0.02, move=True, key="left"):
+    def click(self, x=-1, y=-1, move_back=False, name=None, move=True, down_time=0.02, key="left"):
         with self.lock:
             self.mouse_down(x, y, key=key)
             try:
@@ -216,11 +217,11 @@ class CloudInteraction(BaseInteraction):
                 time.sleep(max(0, began + t * duration - time.monotonic()))
                 self.move(*(round(a + (b - a) * t) for a, b in zip(start, end, strict=True)))
 
-    def swipe(self, x1, y1, x2, y2, duration, settle_time=0):
+    def swipe(self, from_x, from_y, to_x, to_y, duration, settle_time=0):
         with self.lock:
-            self.mouse_down(x1, y1)
+            self.mouse_down(from_x, from_y)
             try:
-                self.drag_to((x1, y1), (x2, y2), duration / 1000)
+                self.drag_to((from_x, from_y), (to_x, to_y), duration / 1000)
                 time.sleep(settle_time)
             finally:
                 self.mouse_up()

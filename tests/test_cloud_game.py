@@ -322,10 +322,21 @@ class CloudTests(unittest.TestCase):
             self.assertAlmostEqual(downs[-1]["key_deadline"] - clock[0], .55)
             self.assertEqual(interaction.key_deadlines, {"KeyD": 1.})
 
+    def test_click_and_swipe_accept_framework_arguments(self):
+        session = Mock()
+        device = CloudInteraction(SimpleNamespace(session=session, connected=lambda: True), None)
+        with patch("src.interaction.cloud_game.time.sleep") as sleep:
+            device.click(800, 700, False, None, True, 0.15, "right")
+            sleep.assert_called_once_with(0.15)
+            device.swipe(from_x=800, from_y=700, to_x=600, to_y=500, duration=0)
+        release = session.call.call_args.kwargs
+        self.assertEqual((release["type"], release["x"], release["y"]), ("mouseReleased", 600, 500))
+        self.assertFalse(device.buttons)
+
     def test_background_route_keeps_stop_and_target_checks(self):
         executor = SimpleNamespace(interaction=SimpleNamespace(background_route_hwnd=101),
                                    current_job=None, exit_event=threading.Event(), paused=False)
-        task = SimpleNamespace(executor=executor, hwnd=SimpleNamespace(hwnd=101), _control=None)
+        task = Mock(executor=executor, hwnd=SimpleNamespace(hwnd=101), _control=None)
         with patch("win32gui.GetForegroundWindow", return_value=22):
             self.assertTrue(RouteNavigationMixin._can_drive(task))
             executor.paused = True

@@ -3,18 +3,27 @@ import contextlib
 import ctypes
 import ctypes.wintypes
 import math
+import sys
 import time
+from collections.abc import Callable
 from functools import wraps
 
 import win32gui
 
-user32 = ctypes.windll.user32
+
+def _load_user32() -> ctypes.CDLL:
+    if sys.platform != "win32":
+        raise OSError("Windows mouse input requires user32")
+    return ctypes.windll.user32
+
+
+user32 = _load_user32()
 
 # Windows 鼠标事件：相对移动
 MOUSEEVENTF_MOVE = 0x0001
 
 # Tasks import these functions directly, sometimes before a device is configured.
-window_input_handlers = None
+window_input_handlers: dict[str, Callable[..., object]] | None = None
 
 
 def _window_input(native):

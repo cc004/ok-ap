@@ -109,6 +109,8 @@ STREAM_STATE = """(() => {
 
 
 class BrowserSession(BrowserCaptureMethod):
+    exit_event: threading.Event
+
     def __init__(self, profile):
         self.profile = Path(profile).resolve()
         self.inputs = None
@@ -188,18 +190,21 @@ class BrowserSession(BrowserCaptureMethod):
         await self.browser.add_init_script(
             script=f"({FAKE_POINTER_LOCK_JS})();\n{GUARD};\n{STREAM_STATE}"
         )
-        browser_cdp = await self.browser.browser.new_browser_cdp_session()
+        browser = self.browser.browser
+        if browser is None:
+            raise ConnectionError("无法连接云游戏浏览器")
+        browser_cdp = await browser.new_browser_cdp_session()
         info = await browser_cdp.send("SystemInfo.getProcessInfo")
         pid = next(p["id"] for p in info["processInfo"] if p["type"] == "browser")
         self.exe_full_path = psutil.Process(pid).exe()
         async with self.browser.expect_page() as new_page:
             await browser_cdp.send("Target.createTarget", {"url": "about:blank", "newWindow": True,
                                                           "background": True, "windowState": "minimized"})
-        self.page = await new_page.value
+        self.page = page = await new_page.value
         await browser_cdp.detach()
         self.hwnd = await self._window_for(pid)
         win32gui.ShowWindow(self.hwnd, win32con.SW_SHOWMINNOACTIVE)
-        cdp = await self.browser.new_cdp_session(self.page)
+        cdp = await self.browser.new_cdp_session(page)
         await cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
 
         async def acknowledge(frame):
@@ -207,30 +212,32 @@ class BrowserSession(BrowserCaptureMethod):
                 await cdp.send("Page.screencastFrameAck", {"sessionId": frame["sessionId"]})
 
         async def stop_on_navigation(frame):
-            if frame == self.page.main_frame and self._screencasting:
+            if frame == page.main_frame and self._screencasting:
                 self._screencasting = False
                 with suppress(PlaywrightError):
                     await cdp.send("Page.stopScreencast")
 
         cdp.on("Page.screencastFrame", acknowledge)
-        self.page.on("framenavigated", stop_on_navigation)
-        self.inputs = BrowserInput(self.page, cdp)
+        page.on("framenavigated", stop_on_navigation)
+        self.inputs = BrowserInput(page, cdp)
         self._webrtc = WebRtcFrameReceiver()
         # A private worker origin owns the binary socket. Playwright only
         # serves its document to the verified game page, in this tab.
         self._relay = f"https://{token_hex(16)}.invalid"
-        await self.page.route(self._relay + "/*", self._serve_relay)
-        await self._open_lobby()
+        await page.route(self._relay + "/*", self._serve_relay)
+        await self._open_lobby(page)
 
     async def _serve_relay(self, route):
         request = route.request
-        if request.is_navigation_request() and request.frame.parent_frame == self.page.main_frame:
-            stamp = await self.page.evaluate("() => window.__okApSurface?.()?.stamp")
+        page, receiver, inputs = self.page, self._webrtc, self.inputs
+        if (page is not None and receiver is not None and inputs is not None
+                and request.is_navigation_request() and request.frame.parent_frame == page.main_frame):
+            stamp = await page.evaluate("() => window.__okApSurface?.()?.stamp")
             if stamp is not None and request.url == f"{self._relay}/{stamp}":
-                url = self._webrtc.url
+                url = receiver.url
                 if self._relay not in self._loopback_origins:
                     try:
-                        await self.inputs.cdp.send("Browser.setPermission", {
+                        await inputs.cdp.send("Browser.setPermission", {
                             "permission": {"name": "loopback-network"}, "setting": "granted", "origin": self._relay,
                         })
                     except PlaywrightError:
@@ -263,8 +270,8 @@ class BrowserSession(BrowserCaptureMethod):
             await asyncio.sleep(.05)
         raise RuntimeError("无法确定云游戏专用浏览器窗口")
 
-    async def _open_lobby(self):
-        await self.page.goto(LOBBY, wait_until="domcontentloaded")
+    async def _open_lobby(self, page):
+        await page.goto(LOBBY, wait_until="domcontentloaded")
 
     @property
     def executable(self):
@@ -274,30 +281,34 @@ class BrowserSession(BrowserCaptureMethod):
         return self.get_frame(busy_wait=busy_wait)
 
     async def _install_tap_async(self):
-        if not await self.page.evaluate("() => !!window.__okApSurface?.()"):
+        page, inputs = self.page, self.inputs
+        if page is None or inputs is None or not await page.evaluate("() => !!window.__okApSurface?.()"):
             return "no-video", None
         if not self._screencasting:
             # Minimized Chromium otherwise coalesces pointer moves at about 1 Hz.
             # Keep its compositor active. Game images still come from ok-script's WebRTC tap.
             self._screencasting = True
             try:
-                await self.inputs.cdp.send("Page.startScreencast", {
+                await inputs.cdp.send("Page.startScreencast", {
                     "format": "jpeg", "quality": 10, "maxWidth": 16, "maxHeight": 9, "everyNthFrame": 30,
                 })
             except (PlaywrightError, asyncio.CancelledError):
                 self._screencasting = False
                 raise
-        status = await self.page.evaluate(GAME_TAP, self._relay)
+        status = await page.evaluate(GAME_TAP, self._relay)
         return status, (0, 0)
 
     def _webrtc_or_screenshot_frame(self):
+        page = self.page
+        if page is None:
+            return None
         probe = "() => window.__okApStream?.()"
         started = time.monotonic()
-        before = self._run_quietly(self.page.evaluate(probe))
+        before = self._run_quietly(page.evaluate(probe))
         if not before:
             return None
         frame = self._webrtc_frame()
-        after = self._run_quietly(self.page.evaluate(probe))
+        after = self._run_quietly(page.evaluate(probe))
         if (frame is None or not after or before[:-1] != after[:-1] or before[-1] is None or after[-1] is None
                 or before[-1] + (time.monotonic() - started) * 1000 > 650 or after[-1] > 650):
             return None
@@ -311,14 +322,17 @@ class BrowserSession(BrowserCaptureMethod):
         return self._run(self._call(op, fields, key_deadline))
 
     async def _call(self, op, fields, key_deadline):
+        inputs, page = self.inputs, self.page
+        if inputs is None or page is None:
+            raise ConnectionError("云游戏浏览器尚未就绪")
         if op in ("key", "mouse"):
-            return await self.inputs.send(op, fields, key_deadline)
+            return await inputs.send(op, fields, key_deadline)
         if op == "release":
-            return await self.inputs.release_all()
+            return await inputs.release_all()
         if op == "resume":
-            return await self.page.evaluate("() => window.__okApResume?.()")
+            return await page.evaluate("() => window.__okApResume?.()")
         if op == "text":
-            return await self.page.evaluate("text => window.__okApText?.(text)", fields["text"])
+            return await page.evaluate("text => window.__okApText?.(text)", fields["text"])
         raise ValueError(f"未知云端操作 {op}")
 
     def close(self):

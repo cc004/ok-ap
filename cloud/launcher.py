@@ -19,7 +19,7 @@ def _bind_task_input(session):
     from src.interaction import mouse
 
     # Several Edge windows can match the same class and executable.
-    BaseGameTask.get_game_hwnd = lambda task: session.hwnd if session.connected() else 0
+    BaseGameTask.get_game_hwnd = lambda self: session.hwnd if session.connected() else 0
 
     def controls(hwnd):
         backend = getattr(og.device_manager, "interaction", None)
@@ -59,15 +59,16 @@ def configure(session):
     from src.config import config
     from src.core import game_window
 
-    _bind_task_input(session)
-
     manager = importlib.import_module("ok.device.DeviceManager")
     window_tracker = importlib.import_module("ok.device.capture_methods.hwnd_window")
     host_title = win32gui.GetWindowText(session.hwnd) or "ok-ap · 官方云游戏"
     host_class = win32gui.GetClassName(session.hwnd)
+    if not host_class:
+        raise ConnectionError("无法确定云游戏窗口类型")
     host_path = str(session.executable)
+    _bind_task_input(session)
 
-    def find_host(title, exe_names, frame_width, frame_height, **kwargs):
+    def find_host(title, exe_names, frame_width, frame_height, *args, **kwargs):
         # Bind the virtual Windows device to the browser window owned by this launcher.
         hwnd = session.hwnd
         if title != host_title or not session.connected() or not win32gui.IsWindow(hwnd):
@@ -76,13 +77,14 @@ def configure(session):
         record = (hwnd, host_path, 1920, 1080, x, y, host_title, host_class, dpi)
         return host_title, hwnd, host_path, 0, 0, 1920, 1080, [record]
 
-    manager.find_hwnd = window_tracker.find_hwnd = find_host
+    # Both ok-script modules import the concrete function directly. Rebind their process-local aliases.
+    manager.find_hwnd = window_tracker.find_hwnd = find_host  # ty: ignore[invalid-assignment]
     # The framework's Windows-device stop normally kills processes by executable path.
-    manager.DeviceManager.stop_hwnd = lambda device: session.close()
+    manager.DeviceManager.stop_hwnd = lambda self: session.close()
 
-    def show_on_taskbar(app):
-        app._create_main_window()
-        window = app.main_window
+    def show_on_taskbar(self):
+        self._create_main_window()
+        window = self.main_window
         window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         # The first showEvent queues bring_to_front even when shown minimized.
         # Only suppress the callback captured by that event.
@@ -93,7 +95,7 @@ def configure(session):
             del window.bring_to_front
 
     App.do_show_main = show_on_taskbar
-    window_tracker.HwndWindow.bring_to_front = lambda window: window.is_foreground()
+    window_tracker.HwndWindow.bring_to_front = lambda self: self.is_foreground()
 
     @contextmanager
     def private_capture(device, method):
@@ -114,12 +116,13 @@ def configure(session):
         capture_method.hwnd_window = hwnd
         return capture_method
 
-    manager.update_capture_method = update_capture
+    # DeviceManager also imports the concrete capture factory directly.
+    manager.update_capture_method = update_capture  # ty: ignore[invalid-assignment]
 
     from src.gui.route_tab import RouteTab
 
     # The editor normally activates the control panel after a route operation.
-    RouteTab._return_to_editor = lambda editor: None
+    RouteTab._return_to_editor = lambda self: None
 
     config.update({
         "windows": {

@@ -573,7 +573,7 @@ class RouteNavigationMixin(_RouteNavigationBase):
             bearing = direction
             if bearing is None:
                 if line is None:
-                    return
+                    return False
                 target = line.steer(here, 6.)
                 if math.dist(here, target) < 1:
                     return False

@@ -7,6 +7,7 @@ from src.combat.combat_state import CombatOutcome
 from src.core.base_mixin.map_mixin import MapUnavailableError
 from src.route.navigation import RouteNavigationError
 from src.route.shiny_scheduler import ShinyScheduler
+from src.tasks.onetime.run_route_task import RunRouteTask as NativeRunRouteTask
 
 
 class CloudRouteStalled(TaskDisabledException):
@@ -17,7 +18,7 @@ class NoRouteProgress(RouteNavigationError):
     pass
 
 
-class CloudRouteRecovery:
+class CloudRouteRecovery(NativeRunRouteTask):
     reconnect_cloud_stream = staticmethod(recover_stream)
 
     def _map_input_state(self):

@@ -109,7 +109,9 @@ uv run python main.py
 uv run python main_debug.py
 ```
 
-在 Windows x64 上，双击 `start_cloud.cmd` 可通过 ok-script 的浏览器后端打开官方云游戏。它使用专用 Edge 配置，从 WebRTC 串流读取后台画面。[云游戏接入与测试说明](cloud/README.md)
+在 Windows x64 上，双击 `start_cloud.cmd` 可打开官方云游戏。
+ok-script 使用专用 Edge 配置，从 WebRTC 串流读取后台画面。
+[云游戏接入与测试说明](cloud/README.md)
 
 ## 游戏画面 UID 遮挡（OLED）
 

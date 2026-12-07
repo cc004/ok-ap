@@ -3,14 +3,12 @@
 import math
 
 from cloud.route_recovery import CloudRouteRecovery
-
 from src.data.page import page_menu
 from src.image.route_navigation import minimap_heading
 from src.route.navigation import DIRECTIONS, RouteNavigationError, RoutePathBlocked, party_and_minimap_visible
-from src.tasks.onetime.run_route_task import RunRouteTask as NativeRunRouteTask
 
 
-class RunRouteTask(CloudRouteRecovery, NativeRunRouteTask):
+class RunRouteTask(CloudRouteRecovery):
     def _map_hud(self, frame):
         return super()._map_hud(frame) or party_and_minimap_visible(frame)
 
@@ -57,11 +55,11 @@ class RunRouteTask(CloudRouteRecovery, NativeRunRouteTask):
             self._ensure_airborne()
         return confirmed
 
-    def _pulse(self, keys, seconds):
-        def press(key):
+    def _pulse(self, keys, seconds, *, press=None):
+        def timed_press(key):
             return self.executor.interaction.send_key_down(key, max_hold=seconds, can_move=self._can_drive)
 
-        return super()._pulse(keys, seconds, press=press)
+        return super()._pulse(keys, seconds, press=timed_press if press is None else press)
 
     def _follow_line(self, locator, poses, keys, flight=None, **options):
         while True:

@@ -100,7 +100,7 @@ def recover_stream(task, *, allow_start=False, title_point=_title_point):
             _check_task(task)
             _page(session, "enter", phase)
             last_enter = now
-        elif title_hits >= 2 and now - last_title >= 45:
+        elif target is not None and title_hits >= 2 and now - last_title >= 45:
             _check_task(task)
             if _page(session) == "play":
                 device.click(*target, down_time=.09)

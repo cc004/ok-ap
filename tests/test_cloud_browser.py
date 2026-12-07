@@ -25,12 +25,13 @@ FIXTURE_ORIGIN = "https://ap-fixture.invalid"
 
 class OfflineBrowser(browser.BrowserSession):
     def evaluate(self, script):
+        assert self.page is not None
         return self._run(self.page.evaluate(script))
 
-    async def _open_lobby(self):
+    async def _open_lobby(self, page):
         self.requests, self.messages = [], []
-        self.page.on("console", lambda msg: self.messages.append(msg.text) if msg.type == "error" else None)
-        self.page.on("pageerror", lambda error: self.messages.append(str(error)))
+        page.on("console", lambda msg: self.messages.append(msg.text) if msg.type == "error" else None)
+        page.on("pageerror", lambda error: self.messages.append(str(error)))
         fixture = (Path(__file__).parent / "fixtures/browser-stream.html").read_text(encoding="utf-8")
 
         async def respond(route):
@@ -43,8 +44,8 @@ class OfflineBrowser(browser.BrowserSession):
             else:
                 await route.abort()
 
-        await self.browser.route("**/*", respond)
-        await self.page.goto(FIXTURE_ORIGIN + "/cloudgame")
+        await page.context.route("**/*", respond)
+        await page.goto(FIXTURE_ORIGIN + "/cloudgame")
 
 
 class BrowserTests(unittest.TestCase):
@@ -79,6 +80,7 @@ class BrowserTests(unittest.TestCase):
             session = OfflineBrowser(tmp)
             try:
                 session.start_browser()
+                assert session.page is not None and session.inputs is not None and session._webrtc is not None
                 self.assertTrue(win32gui.IsIconic(session.hwnd))
                 self.assertNotEqual(session.hwnd, win32gui.GetForegroundWindow())
                 window = SimpleNamespace(hwnd=session.hwnd)
@@ -165,7 +167,7 @@ class BrowserTests(unittest.TestCase):
                 session._run(session.page.evaluate("position = 0"))
                 time.sleep(.18)
 
-                def frames(**_):
+                def frames(*_args, **_kwargs):
                     end = time.monotonic() + 6
                     while time.monotonic() < end:
                         if (frame := capture.get_frame()) is not None:
@@ -234,6 +236,7 @@ class BrowserTests(unittest.TestCase):
         session = OfflineBrowser(tmp)
         self.addCleanup(session.close)
         session.start_browser()
+        assert session.page is not None
         session._run(session.page.goto(FIXTURE_ORIGIN + "/cloudgame/play"))
         session._run(session.page.wait_for_function("!!window.__okApSurface()", polling=30))
         window = SimpleNamespace(hwnd=session.hwnd)
