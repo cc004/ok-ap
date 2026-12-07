@@ -13,7 +13,9 @@ FIXTURES = Path(__file__).parent / "fixtures" / "combat"
 
 def hud_frames(name, count, x, y):
     # 实机裁图按时间顺序纵向排列，保留测试所需的 HUD，不包含玩家信息。
-    samples = np.vsplit(cv2.imread(str(FIXTURES / name)), count)
+    image = cv2.imread(str(FIXTURES / name))
+    assert image is not None
+    samples = np.vsplit(image, count)
     for sample in samples:
         frame = np.zeros((1080, 1920, 3), np.uint8)
         h, w = sample.shape[:2]
@@ -42,6 +44,7 @@ class TestCombatHud(unittest.TestCase):
     def test_marks_from_all_nine_game_help_pages(self):
         # 帮助插画按实机 V 的位置和比例对齐。暗印记页只有缩略图，可以核对球心颜色。
         colors = cv2.imread(str(FIXTURES / "mark_colors.png"))
+        assert colors is not None
         for element, patch in zip(ELEMENTS, np.vsplit(colors, 9), strict=True):
             with self.subTest(element=element):
                 hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
@@ -53,6 +56,7 @@ class TestCombatHud(unittest.TestCase):
 
     def test_two_five_stacks_after_a_small_orb(self):
         sheet = cv2.imread(str(FIXTURES / "element_marks.png"))
+        assert sheet is not None
         rows = np.vsplit(sheet, sheet.shape[0] // 48)
         frame = np.zeros((1080, 1920, 3), np.uint8)
         # 用实机裁图拼出火小球、水 V、光 V；两个 V 的字形分别属于左侧的大球。
@@ -66,8 +70,8 @@ class TestCombatHud(unittest.TestCase):
 
     def test_boss_labels_and_shield_prompt(self):
         # 含击破瞬间尚未消失的 F 徽章，以及回光遮住 BREAK 尾字的画面。
-        expected = [BossState(), BossState(), BossState(can_break_shield=True), BossState(fury=True),
-                    BossState(broken=True), BossState(broken=True), BossState(broken=True)]
+        expected = [BossState(), BossState(present=True), BossState(can_break_shield=True, present=True),
+                    BossState(fury=True, present=True), *[BossState(broken=True, present=True)] * 3]
         bars = hud_frames("boss_states.png", len(expected), 640, 72)
         prompts = hud_frames("shield_prompts.png", len(expected), 1005, 389)
         for bar, prompt, state in zip(bars, prompts, expected, strict=True):
@@ -98,6 +102,7 @@ class TestCombatHud(unittest.TestCase):
                     # WGC 的 BGRA 与 BitBlt 的 BGR 使用同一套判据。
                     reading = read_xiaoyu_fan(cv2.cvtColor(cv2.resize(frame, size), cv2.COLOR_BGR2BGRA))
                     self.assertIsNotNone(reading)
+                    assert reading is not None
                     self.assertEqual(reading.bonded, index >= 2)
                     if index == 3:
                         self.assertLess(reading.angle, 30)
@@ -117,6 +122,50 @@ class TestCombatHud(unittest.TestCase):
                 frame, = hud_frames(name, 1, x, y)
                 for size in ((1280, 720), (1920, 1080), (2560, 1440)):
                     self.assertTrue(battle_visible(cv2.resize(frame, size)), size)
+
+    def test_enemy_bar_requires_a_nearby_element_badge_at_both_thresholds(self):
+        frame, = hud_frames("enemy_bar.png", 1, 936, 440)
+        badge = frame[462:488, 936:964].copy()
+        badge_only = np.zeros_like(frame)
+        badge_only[462:488, 936:964] = badge
+        bar_only = frame.copy()
+        bar_only[462:488, 936:964] = 0
+        unrelated_badge = bar_only.copy()
+        unrelated_badge[462:488, 1050:1078] = badge
+        for red_threshold in (1.0, .70):
+            for sample, expected in ((frame, True), (bar_only, False), (badge_only, False), (unrelated_badge, False)):
+                with self.subTest(expected=expected, red_threshold=red_threshold):
+                    self.assertEqual(battle_visible(sample, red_threshold=red_threshold), expected)
+
+    def test_enemy_bar_can_use_a_badge_above_the_bar_search_region(self):
+        frame, = hud_frames("enemy_bar.png", 1, 936, 0)
+        for size in ((1280, 720), (1920, 1080), (2560, 1440)):
+            with self.subTest(size=size):
+                self.assertTrue(battle_visible(cv2.resize(frame, size), detect_timer=False))
+
+    def test_low_health_elite_requires_remaining_fill_empty_track_and_badge(self):
+        # 实机截图去掉了倒计时和其他 HUD。精英只剩十几个逻辑像素的红色填充。
+        sample = cv2.imread(str(FIXTURES / "elite_low_health.webp"))
+        frame = np.zeros((1426, 2556, 3), np.uint8)
+        frame[495:575, 1470:1755] = sample
+        no_track = frame.copy()
+        no_track[538:558, 1517:1724] = 0
+        detached_track = frame.copy()
+        detached_track[538:558, 1515:1521] = 0
+        no_badge = frame.copy()
+        no_badge[506:534, 1490:1555] = 0
+        no_fill = frame.copy()
+        no_fill[540:553, 1493:1517] = 0
+        for size in ((1280, 720), (1920, 1080), (2556, 1426)):
+            for red_threshold in (1.0, .70):
+                with self.subTest(size=size, red_threshold=red_threshold):
+                    for shot, expected in (
+                        (frame, True), (no_track, False), (detached_track, False), (no_badge, False), (no_fill, False),
+                    ):
+                        self.assertEqual(
+                            battle_visible(cv2.resize(shot, size), red_threshold=red_threshold, detect_timer=False),
+                            expected,
+                        )
 
     def test_boss_bar_frame_survives_low_health_and_damage_flash(self):
         frame, = hud_frames("boss_bar.png", 1, 643, 82)

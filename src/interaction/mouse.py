@@ -1,4 +1,5 @@
 # ===== device layer =====
+import contextlib
 import ctypes
 import ctypes.wintypes
 import math
@@ -69,10 +70,8 @@ def smooth_drag(
 
 
 def _safe_print(message):
-    try:
+    with contextlib.suppress(OSError):
         print(message)
-    except OSError:
-        pass
 
 
 def calc_direction_step(
@@ -255,7 +254,7 @@ def active_and_send_mouse_delta(
         base_dy = dy // abs_steps
         remain_dy = dy % abs_steps
 
-        for i in range(abs_steps):
+        for _i in range(abs_steps):
 
             move_dx = base_dx
             move_dy = base_dy
@@ -392,7 +391,5 @@ def run_in_window(hwnd, func, *args, **kwargs):
 
     finally:
         if need_restore and prev and win32gui.IsWindow(prev):
-            try:
+            with contextlib.suppress(Exception):
                 win32gui.SetForegroundWindow(prev)
-            except Exception:
-                pass

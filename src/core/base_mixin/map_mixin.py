@@ -8,10 +8,12 @@ from difflib import SequenceMatcher
 from ok import Box
 from opencc import OpenCC
 
+from src.core.base_mixin._typing import TaskMixinBase
 from src.data.game_map import map_catalog
 from src.data.page import page_main
 from src.image.button_detector import ButtonThresholds
 from src.image.map_location import MapView, PlayerPosition, locate_map_view, locate_player, player_arrow
+from src.image.stability import hamming_distance, perceptual_hash
 from src.interaction.mouse import active_and_send_mouse_delta, click_down, click_up, smooth_drag
 
 
@@ -38,6 +40,8 @@ PANEL_TITLE = (0.782, 0.028, 0.992, 0.097)
 PANEL_ACTIONS = (0.754, 0.835, 0.991, 0.976)
 MARKER_LIST = (0.595, 0.475, 0.805, 0.765)
 SWITCH_NOTICES = (0.16, 0.18, 0.84, 0.82)
+# Keep both ends clear of map controls even at the maximum pan of ±33% width and ±30% height.
+PAN_STARTS = ((0.405, 0.42), (0.555, 0.56), (0.565, 0.41))
 HOME_SIGNS = {70103: "ranch", 70104: "house", 70105: "garden", 70106: "square"}
 # World-map badges in the supported client. Prefer the actual label; always verify the resulting atlas.
 WORLD_BADGES = {100000: (0.47, 0.47), 101000: (0.585, 0.67), 200000: (0.418, 0.70)}
@@ -76,7 +80,7 @@ def _named_box(boxes, names, other_names=()):
     return None
 
 
-class MapMixin:
+class MapMixin(TaskMixinBase):
     def _map_names(self, kind, entry):
         return [entry.name, *self.lang.map_names.matchers_for_all_locales(f"{kind}_{entry.id}")]
 
@@ -90,6 +94,8 @@ class MapMixin:
     def _return_map_hud(self):
         """Unwind only recognized map screens and their overlays, one Esc per observed transition."""
         for frame in self.loop(time_out=9, raise_if_time_out=False):
+            if frame is None:
+                continue
             if self._map_hud(frame):
                 return
             if (
@@ -106,6 +112,8 @@ class MapMixin:
 
     def _await_view(self, area, *, switching=False, prior_locks=()):
         for frame in self.loop(time_out=7, raise_if_time_out=False):
+            if frame is None:
+                continue
             if view := locate_map_view(frame, area):
                 return view
             if switching:
@@ -121,6 +129,8 @@ class MapMixin:
         self._return_map_hud()
         next_press = 0
         for frame in self.loop(time_out=9, raise_if_time_out=False):
+            if frame is None:
+                continue
             if self._map_text(frame, "region_title", TITLE) or self._map_text(frame, "world_title", WORLD_BUTTON):
                 # 按 M 可能直接打开上次的详情，遮住世界地图入口。
                 if self._map_text(frame, "track", PANEL_ACTIONS) or self._map_text(frame, "travel", PANEL_ACTIONS):
@@ -136,11 +146,16 @@ class MapMixin:
     def _read_map_position(self, area=None):
         previous = None
         started = self.active_time()
-        adjustments = 0
+        pan_count = 0
+        before_pan = None
+        zoomed = False
         clicked_recenter = False
         for frame in self.loop(time_out=12, raise_if_time_out=False):
+            if frame is None:
+                previous = None
+                continue
             view = locate_map_view(frame, area)
-            pose = locate_player(frame, view, recentered=adjustments == 0) if view else None
+            pose = locate_player(frame, view, recentered=pan_count == 0) if view else None
             if (
                 pose
                 and previous
@@ -157,17 +172,22 @@ class MapMixin:
                 continue
             if (
                 not pose
-                and adjustments < 2
-                and self.active_time() - started > 3.5 * (adjustments + 1)
+                and not zoomed
+                and self.active_time() - started > (7 if pan_count else 3.5)
                 and self._map_text(frame, "region_title", TITLE)
             ):
-                if adjustments == 0:
+                # Terrain registration can itself be missing here. Compare the map image before retrying.
+                current = perceptual_hash(frame)
+                unchanged = before_pan is not None and hamming_distance(before_pan, current) <= 5
+                if pan_count == 0 or (unchanged and pan_count < len(PAN_STARTS)):
                     h, w = frame.shape[:2]
-                    self._pan_map(w, h, 0.16 * w, -0.12 * h)
+                    self._pan_map(w, h, 0.16 * w, -0.12 * h, origin=PAN_STARTS[pan_count])
+                    before_pan = current
+                    pan_count += 1
                 else:
                     # Separate nearby markers that continued to obscure the arrow after panning.
                     self.click_relative(0.607, 0.933, after_sleep=0.45)
-                adjustments += 1
+                    zoomed = True
         raise MapLocalizationError("Player arrow and terrain did not yield two consistent observations")
 
     def get_player_position(self) -> PlayerPosition:
@@ -186,7 +206,7 @@ class MapMixin:
     def _wait_arrival_hud(self):
         since = None
         for frame in self.loop(time_out=65, raise_if_time_out=False):
-            if self._map_hud(frame) and not self.is_loading_screen(frame):
+            if frame is not None and self._map_hud(frame) and not self.is_loading_screen(frame):
                 if since is None:
                     since = self.active_time()
                 if self.active_time() - since >= 1.0:
@@ -200,6 +220,8 @@ class MapMixin:
         self._return_map_hud()
         self.send_key("h", down_time=0.09)
         for frame in self.loop(time_out=6, raise_if_time_out=False):
+            if frame is None:
+                continue
             if self._map_text(frame, "leave_home", (0.31, 0.44, 0.69, 0.55)):
                 self._open_player_map()
                 return self._await_view(home)
@@ -229,6 +251,8 @@ class MapMixin:
         self._open_player_map()
         # Give the terrain time to fade in. The world button remains usable in full fog.
         for frame in self.loop(time_out=3, raise_if_time_out=False):
+            if frame is None:
+                continue
             if view := locate_map_view(frame):
                 if view.area.id == area.id:
                     return view
@@ -237,13 +261,13 @@ class MapMixin:
             return self._enter_map_home(area)
 
         for frame in self.loop(time_out=4, raise_if_time_out=False):
-            if button := self._map_text(frame, "world_title", WORLD_BUTTON):
+            if frame is not None and (button := self._map_text(frame, "world_title", WORLD_BUTTON)):
                 break
         else:
             raise MapUnavailableError("The world-map button is covered or unavailable")
         self.click(button[0], after_sleep=0.35)
         for frame in self.loop(time_out=5, raise_if_time_out=False):
-            if self._map_text(frame, "world_title", TITLE):
+            if frame is not None and self._map_text(frame, "world_title", TITLE):
                 labels = self.ocr(0.10, 0.16, 0.90, 0.84, frame=frame)
                 h, w = frame.shape[:2]
                 if label := _named_box(labels, self._map_names("area", area)):
@@ -262,9 +286,9 @@ class MapMixin:
                 return self._await_view(area, switching=True, prior_locks=locks)
         raise MapUnavailableError("The world map did not open")
 
-    def _pan_map(self, w, h, dx, dy):
+    def _pan_map(self, w, h, dx, dy, *, origin=PAN_STARTS[0]):
         hwnd = self.hwnd.hwnd
-        start = round(0.405 * w), round(0.42 * h)
+        start = round(origin[0] * w), round(origin[1] * h)
         end = start[0] + round(dx), start[1] + round(dy)
         if not active_and_send_mouse_delta(hwnd, only_activate=True):
             raise MapUnavailableError("Could not focus the game to pan its map")
@@ -280,8 +304,11 @@ class MapMixin:
         self.sleep(0.5)
 
     def _reveal_waypoint(self, area, point):
-        last = None
+        previous = None
+        pan_index = 0
         for frame in self.loop(time_out=18, raise_if_time_out=False):
+            if frame is None:
+                continue
             view = locate_map_view(frame, area)
             if not view:
                 continue
@@ -289,14 +316,24 @@ class MapMixin:
             x, y = view.map_to_screen(*point.pixel)
             if 0.12 * w < x < 0.84 * w and 0.14 * h < y < 0.85 * h:
                 return round(x), round(y)
-            # Prefer panning away from legends and controls. When clamped, zoom out one step.
-            if last and math.dist(last, (x, y)) < 8 * h / 1080:
+            # Pressing an icon can swallow the drag. Try other origins before treating the map as clamped.
+            if (
+                previous
+                and math.dist(previous.map_to_screen(*point.pixel), (x, y)) < 8 * h / 1080
+                and math.isclose(previous.scale, view.scale, rel_tol=0.002)
+            ):
+                if pan_index == len(PAN_STARTS):
+                    break  # Neither panning nor zooming changed the view.
+                pan_index += 1
+            else:
+                pan_index = 0
+            previous = view
+            if pan_index == len(PAN_STARTS):
                 self.click_relative(0.393, 0.933, after_sleep=0.45)
             else:
                 dx = max(-0.33 * w, min(0.33 * w, w / 2 - x))
                 dy = max(-0.30 * h, min(0.30 * h, h / 2 - y))
-                self._pan_map(w, h, dx, dy)
-            last = x, y
+                self._pan_map(w, h, dx, dy, origin=PAN_STARTS[pan_index])
         raise MapUnavailableError(f"Waypoint {point.id} could not be brought into the visible map")
 
     def _select_waypoint(self, area, point):
@@ -309,6 +346,9 @@ class MapMixin:
             self.click(x, y, after_sleep=0.4)
             track_only = False
             for frame in self.loop(time_out=4, raise_if_time_out=False):
+                if frame is None:
+                    track_only = False
+                    continue
                 titles = self.ocr(*PANEL_TITLE, frame=frame)
                 if _named_box(titles, names, other_names):
                     if self._map_text(frame, "locked", PANEL_ACTIONS):
@@ -353,6 +393,8 @@ class MapMixin:
         for frame in self.loop(time_out=90, raise_if_time_out=False):
             if math.dist((position.x, position.z), point.spawn_xz) < 1:
                 return position
+            if frame is None:
+                continue
             if not self._map_hud(frame):
                 raise MapUnavailableError("Home interaction HUD is not visible")
             if choice := self._map_text(frame, key, MARKER_LIST):

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import cv2
 
-from src.data.feature_list import FeatureList as fL
-from src.image.hsv_config import HSVRange as hR
+from src.core.base_mixin._typing import TaskMixinBase
 from src.interaction.mouse import run_at_window_pos
 
 
-class FrameworkOverrideMixin:
+class FrameworkOverrideMixin(TaskMixinBase):
     """覆写 BaseTask 方法，叠加分辨率映射、账号后缀等逻辑。"""
 
     def find_feature(
@@ -109,16 +108,20 @@ class FrameworkOverrideMixin:
             box = [b.box if hasattr(b, "box") else b for b in box]
         return super().click_box(box, *args, **kwargs)
 
-    def scroll(self, x: int, y: int, count: int) -> None:
+    def scroll(self, x: int, y: int, count: int, after_sleep: float = 0) -> None:
         """按屏幕绝对像素坐标滚轮。"""
         run_at_window_pos(self.get_game_hwnd(), super().scroll, x, y, 0.5, x, y, count)
+        if after_sleep > 0:
+            self.sleep(after_sleep)
 
-    def scroll_relative(self, x: float, y: float, count: int) -> None:
+    def scroll_relative(self, x: float, y: float, count: int, after_sleep: float = 0) -> None:
         """按屏幕相对坐标比例滚轮。"""
         run_at_window_pos(
             self.get_game_hwnd(), super().scroll_relative,
             int(x * self.width), int(y * self.height), 0.5, x, y, count,
         )
+        if after_sleep > 0:
+            self.sleep(after_sleep)
 
     def info_set(self, key, value):
         """写入运行时信息，自动追加当前账号后缀。"""

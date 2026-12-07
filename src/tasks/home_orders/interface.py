@@ -3,6 +3,7 @@
 import re
 import unicodedata
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
@@ -10,6 +11,11 @@ from opencc import OpenCC
 
 from src.data.feature_list import FeatureList
 from src.data.page import page_home_order
+
+if TYPE_CHECKING:
+    from src.core.base_game_task import BaseGameTask
+else:
+    BaseGameTask = object
 
 _SIMPLIFY = OpenCC("t2s")
 
@@ -200,7 +206,7 @@ def _matches_costs(parts, costs, quantity=1, stocks=None):
     )
 
 
-class OrderInterface:
+class OrderInterface(BaseGameTask):
     def _words(self, frame, region):
         h, w = frame.shape[:2]
         return [(b.name, b.center()[0] / w, b.center()[1] / h) for b in self.ocr(*region, frame=frame, threshold=0.55)]
@@ -287,8 +293,7 @@ class OrderInterface:
 
     def _board_views(self):
         self._board()
-        self.scroll_relative(0.665, 0.50, 60)
-        self.sleep(0.42)
+        self.scroll_relative(0.665, 0.50, 60, after_sleep=0.42)
         previous = None
         for step, frame in enumerate(self.loop(55, raise_if_time_out=False)):
             if not self._on_board(frame):
@@ -298,8 +303,7 @@ class OrderInterface:
                 return
             yield frame, self._cards(frame, step)
             previous = field
-            self.scroll_relative(0.665, 0.50, -8)
-            self.sleep(0.42)
+            self.scroll_relative(0.665, 0.50, -8, after_sleep=0.42)
         raise OrderReadError("Order board did not reach the bottom")
 
     def _scan_board(self):
@@ -349,6 +353,8 @@ class OrderInterface:
 
     def _building_name(self, source):
         for matcher in self.lang.home_order.matchers_for_all_locales("building_source"):
+            if isinstance(matcher, str):
+                continue
             match = matcher.search(source)
             if match:
                 return item_name(match[1])
@@ -366,8 +372,7 @@ class OrderInterface:
             if not has_source_scroll(frame):
                 return
             previous = panel
-            self.scroll_relative(0.69, 0.563, -5)
-            self.sleep(0.27)
+            self.scroll_relative(0.69, 0.563, -5, after_sleep=0.27)
         raise OrderReadError("Could not reach the end of the material source list")
 
     def _detail_name(self, frame):
@@ -431,8 +436,7 @@ class OrderInterface:
     def _enter_building(self, item, building):
         frame = self._wait_view(is_detail, "material sources")
         if has_source_scroll(frame):
-            self.scroll_relative(0.69, 0.563, 16)
-            self.sleep(0.26)
+            self.scroll_relative(0.69, 0.563, 16, after_sleep=0.26)
         for rows in self._source_views():
             for label, y, enabled in rows:
                 if enabled and self._building_name(label) == building:

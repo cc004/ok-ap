@@ -1,6 +1,6 @@
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock, call, patch
 
 import cv2
 import numpy as np
@@ -14,13 +14,32 @@ SCREENSHOTS = Path(__file__).resolve().parents[1] / "ok_templates"
 MEDAL = np.s_[160:281, 900:1021]
 
 
+def _imread(path: Path) -> np.ndarray:
+    frame = cv2.imread(str(path))
+    assert frame is not None, f"无法读取测试样本: {path}"
+    return frame
+
+
+class TestHomeDailyHatch(unittest.TestCase):
+    def test_home_daily_runs_hatch_after_harvest(self):
+        task = Mock()
+        with patch("src.tasks.onetime.home_daily_task.DailyFeature") as feature:
+            feature.return_value.run.return_value = None
+            HomeDailyTask.run_home_daily(task)
+        task.claim.assert_called_once_with()
+        feature.return_value.run.assert_called_once_with()
+        self.assertLess(task.mock_calls.index(call.claim()),
+                        task.mock_calls.index(call.ui_ensure(ANY)))
+
+
 class TestHomeHarvest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # ty: ignore[invalid-argument-type]  ok-script 3.0.14 FeatureSet.__init__ 漏标 str | None
         cls.templates = FeatureSet(debug=False, coco_json=None, **config["template_matching"])
-        cls.popup = cv2.imread(str(SCREENSHOTS / "screenshot_20261127_225433.png"))
-        cls.harvest = cv2.imread(str(SCREENSHOTS / "screenshot_20260920_180007.png"))
-        cls.home = cv2.imread(str(SCREENSHOTS / "screenshot_20261127_220754.png"))
+        cls.popup = _imread(SCREENSHOTS / "screenshot_20261127_225433.png")
+        cls.harvest = _imread(SCREENSHOTS / "screenshot_20260920_180007.png")
+        cls.home = _imread(SCREENSHOTS / "screenshot_20261127_220754.png")
 
     def claim_frames(self, *frames):
         executor = Mock(frame=frames[0], feature_set=self.templates, pause_start=None)

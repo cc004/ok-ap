@@ -9,9 +9,12 @@
 """
 
 import unittest
+from typing import Any, cast
 
 from ok import Box
 
+from src.core.base_game_task import BaseGameTask
+from src.core.base_mixin.framework_override_mixin import FrameworkOverrideMixin
 from src.core.detector import (
     SOURCE_BUTTON,
     SOURCE_OCR,
@@ -27,16 +30,13 @@ from src.core.detector import (
     TemplateDetector,
     YoloDetector,
 )
-from src.core.base_game_task import BaseGameTask
-from src.core.base_mixin.framework_override_mixin import FrameworkOverrideMixin
-from src.core.base_mixin.runtime_mixin import RuntimeMixin
 
 
-class FakeTask(RuntimeMixin):
+class FakeTask(BaseGameTask):
     """假任务：记录调用参数，返回预设结果。
 
-    继承 RuntimeMixin 以复用真实的 ``_resolve_detector`` / ``wait_expectation`` /
-    ``wait_action_result`` 实现——只替换框架交互（截图 / 识别 / 计时）。
+    继承 BaseGameTask 以复用真实的 ``_resolve_detector`` / ``wait_expectation`` /
+    ``wait_action_result`` / ``loop`` / ``detect_with_scroll`` 实现——只替换框架交互（截图 / 识别 / 计时）。
     """
 
     def __init__(self):
@@ -54,12 +54,19 @@ class FakeTask(RuntimeMixin):
 
     # ── 框架交互 stub ──
 
-    loop = BaseGameTask.loop
-    detect_with_scroll = BaseGameTask.detect_with_scroll
-    _detect_with_scroll = BaseGameTask._detect_with_scroll
+    def loop(self, time_out: float = 10.0, yield_frame: bool = True, raise_if_time_out: bool | Exception | type[Exception] = True):
+        return BaseGameTask.loop(cast(Any, self), time_out, yield_frame, raise_if_time_out)
 
-    def scroll(self, x, y, count):
+    def detect_with_scroll(self, *args, **kwargs):
+        return BaseGameTask.detect_with_scroll(cast(Any, self), *args, **kwargs)
+
+    def _detect_with_scroll(self, *args, **kwargs):
+        return BaseGameTask._detect_with_scroll(cast(Any, self), *args, **kwargs)
+
+    def scroll(self, x, y, count, after_sleep=0):
         self.calls.append(("scroll", (x, y, count)))
+        if after_sleep:
+            self.sleep(after_sleep)
 
     def next_frame(self):
         if not self.frames:
@@ -72,11 +79,11 @@ class FakeTask(RuntimeMixin):
     def active_time(self):
         return self.now
 
-    def sleep(self, seconds):
-        self.now += seconds
+    def sleep(self, timeout):
+        self.now += timeout
 
-    def wait_until(self, condition, time_out=0, settle_time=-1, pre_action=None,
-                   post_action=None, raise_if_not_found=False):
+    def wait_until(self, condition, time_out=0, pre_action=None, post_action=None,
+                   settle_time=-1, raise_if_not_found=False):
         """简化 settle：条件成立后需连续两次成立（对应 settle_time > 0）。"""
         result = condition()
         if not result:
@@ -87,10 +94,10 @@ class FakeTask(RuntimeMixin):
                 return None
         return result
 
-    def log_info(self, message, notify=False):
+    def log_info(self, message, notify=False, images=None, screenshot=False):
         self.logs.append(str(message))
 
-    def log_warning(self, message, notify=False):
+    def log_warning(self, message, notify=False, images=None, screenshot=False):
         self.logs.append(str(message))
 
     def draw_boxes(self, *args, **kwargs):
@@ -101,23 +108,23 @@ class FakeTask(RuntimeMixin):
 
     # ── 识别 stub ──
 
-    def find_feature(self, **kwargs):
+    def find_feature(self, *args, **kwargs):
         self.calls.append(("find_feature", kwargs))
         return self.find_feature_result
 
-    def find_one(self, **kwargs):
+    def find_one(self, *args, **kwargs):
         self.calls.append(("find_one", kwargs))
         return self.find_one_result
 
-    def yolo_detect(self, **kwargs):
+    def yolo_detect(self, *args, **kwargs):
         self.calls.append(("yolo_detect", kwargs))
         return list(self.yolo_result)
 
-    def ocr(self, **kwargs):
+    def ocr(self, *args, **kwargs):
         self.calls.append(("ocr", kwargs))
         return list(self.ocr_result)
 
-    def find_button(self, box, **kwargs):
+    def find_button(self, box, *args, **kwargs):
         self.calls.append(("find_button", {"box": box, **kwargs}))
         return self.find_button_result
 
@@ -170,6 +177,7 @@ class TestTemplateDetector(unittest.TestCase):
         self.task._resolve_detector(detector)
         hit = detector.detect(object())
         self.assertIsNotNone(hit)
+        assert hit is not None
         self.assertEqual(hit.source, SOURCE_TEMPLATE)
         self.assertAlmostEqual(hit.confidence, 0.8)
 
@@ -179,7 +187,7 @@ class TestTemplateDetector(unittest.TestCase):
         detector = TemplateDetector("f", box=box(0, 0))
         self.task._resolve_detector(detector)
         detector.detect(sentinel)
-        call = [c for c in self.task.calls if c[0] == "find_feature"][0]
+        call = next(c for c in self.task.calls if c[0] == "find_feature")
         self.assertIs(call[1]["frame"], sentinel)
 
     def test_variance_defaults_applied_when_zero(self):
@@ -187,7 +195,7 @@ class TestTemplateDetector(unittest.TestCase):
         detector = TemplateDetector("f")
         self.task._resolve_detector(detector)
         detector.detect(object())
-        call = [c for c in self.task.calls if c[0] == "find_feature"][0]
+        call = next(c for c in self.task.calls if c[0] == "find_feature")
         self.assertGreater(call[1]["horizontal_variance"], 0)
         self.assertGreater(call[1]["vertical_variance"], 0)
 
@@ -215,6 +223,7 @@ class TestYoloDetector(unittest.TestCase):
         detector = YoloDetector("t")
         self.task._resolve_detector(detector)
         hit = detector.detect(object())
+        assert hit is not None
         self.assertEqual(hit.box.x, 50)
         self.assertEqual(hit.source, SOURCE_YOLO)
 
@@ -222,26 +231,34 @@ class TestYoloDetector(unittest.TestCase):
         self.task.yolo_result = [box(0, 0, conf=0.5), box(50, 50, conf=0.9)]
         detector = YoloDetector("t", pick="first")
         self.task._resolve_detector(detector)
-        self.assertEqual(detector.detect(object()).box.x, 0)
+        hit = detector.detect(object())
+        assert hit is not None
+        self.assertEqual(hit.box.x, 0)
 
     def test_pick_leftmost(self):
         self.task.yolo_result = [box(80, 0), box(20, 0), box(50, 0)]
         detector = YoloDetector("t", pick="leftmost")
         self.task._resolve_detector(detector)
-        self.assertEqual(detector.detect(object()).box.x, 20)
+        hit = detector.detect(object())
+        assert hit is not None
+        self.assertEqual(hit.box.x, 20)
 
     def test_pick_topmost(self):
         self.task.yolo_result = [box(0, 80), box(0, 20), box(0, 50)]
         detector = YoloDetector("t", pick="topmost")
         self.task._resolve_detector(detector)
-        self.assertEqual(detector.detect(object()).box.y, 20)
+        hit = detector.detect(object())
+        assert hit is not None
+        self.assertEqual(hit.box.y, 20)
 
     def test_pick_center_uses_box_anchor(self):
         # 搜索区域中心在 (500,500)；候选里 (495,495) 比 (10,10) 更近
         self.task.yolo_result = [box(10, 10, 10, 10), box(490, 490, 10, 10)]
         detector = YoloDetector("t", box=box(0, 0, 1000, 1000), pick="center")
         self.task._resolve_detector(detector)
-        self.assertEqual(detector.detect(object()).box.x, 490)
+        hit = detector.detect(object())
+        assert hit is not None
+        self.assertEqual(hit.box.x, 490)
 
     def test_empty_result(self):
         self.task.yolo_result = []
@@ -265,6 +282,7 @@ class TestOcrDetector(unittest.TestCase):
         detector = OcrDetector("确认")
         self.task._resolve_detector(detector)
         hit = detector.detect(object())
+        assert hit is not None
         self.assertEqual(hit.source, SOURCE_OCR)
         self.assertEqual(hit.text, "确认")
         self.assertEqual(hit.raw, [result_box])
@@ -279,13 +297,15 @@ class TestOcrDetector(unittest.TestCase):
         self.task.ocr_result = [box(1, 1, conf=0.99), box(9, 9, conf=0.1)]
         detector = OcrDetector("x")
         self.task._resolve_detector(detector)
-        self.assertEqual(detector.detect(object()).box.x, 1)
+        hit = detector.detect(object())
+        assert hit is not None
+        self.assertEqual(hit.box.x, 1)
 
     def test_region_params_forwarded(self):
         detector = OcrDetector("x", x=0.1, y=0.2, to_x=0.3, to_y=0.4, lib="paddleocr")
         self.task._resolve_detector(detector)
         detector.detect(object())
-        call = [c for c in self.task.calls if c[0] == "ocr"][0][1]
+        call = next(c for c in self.task.calls if c[0] == "ocr")[1]
         self.assertEqual(call["lib"], "paddleocr")
         self.assertAlmostEqual(call["to_y"], 0.4)
 
@@ -305,7 +325,9 @@ class TestOcrDetector(unittest.TestCase):
         self.task.ocr_result = [box(1, 90), box(9, 20)]
         detector = OcrDetector("x", pick=PICK_TOPMOST)
         self.task._resolve_detector(detector)
-        self.assertEqual(detector.detect(object()).box.y, 20)
+        hit = detector.detect(object())
+        assert hit is not None
+        self.assertEqual(hit.box.y, 20)
 
 
 class TestButtonDetectorAdapter(unittest.TestCase):
@@ -317,6 +339,7 @@ class TestButtonDetectorAdapter(unittest.TestCase):
         adapter = ButtonDetectorAdapter(box=box(0, 0, 100, 40))
         self.task._resolve_detector(adapter)
         hit = adapter.detect(object())
+        assert hit is not None
         self.assertEqual(hit.source, SOURCE_BUTTON)
 
     def test_thresholds_forwarded(self):
@@ -324,7 +347,7 @@ class TestButtonDetectorAdapter(unittest.TestCase):
         adapter = ButtonDetectorAdapter(box=box(0, 0), thresholds=sentinel)
         self.task._resolve_detector(adapter)
         adapter.detect(object())
-        call = [c for c in self.task.calls if c[0] == "find_button"][0][1]
+        call = next(c for c in self.task.calls if c[0] == "find_button")[1]
         self.assertIs(call["thresholds"], sentinel)
 
     def test_miss(self):
@@ -351,6 +374,7 @@ class TestCombinators(unittest.TestCase):
         combo = MultiBoxDetector([make(None), make(5), make(9)])
         self.task._resolve_detector(combo)
         hit = combo.detect(object())
+        assert hit is not None
         self.assertEqual(hit.box.x, 5)
         self.assertEqual(hits, [None, 5])          # 命中即停，第三项未执行
 
@@ -389,6 +413,7 @@ class TestCombinators(unittest.TestCase):
         inverted = InvertedDetector(inner, box=box(2, 2))
         hit = inverted.detect(object())
         self.assertIsNotNone(hit)
+        assert hit is not None
         self.assertEqual(hit.source, "not_band_gone")
 
     def test_inverted_without_box_never_hits(self):
@@ -401,13 +426,16 @@ class TestCombinators(unittest.TestCase):
     def test_blind_point_always_hits(self):
         blind = BlindPointDetector(900, 540)
         hit = blind.detect(object())
+        assert hit is not None
         self.assertEqual((hit.box.x, hit.box.y), (900, 540))
 
     def test_predicate_bool_with_box(self):
         target = box(3, 3)
         detector = PredicateDetector(lambda f: True, box=target)
         self.task._resolve_detector(detector)
-        self.assertEqual(detector.detect(object()).box, target)
+        hit = detector.detect(object())
+        assert hit is not None
+        self.assertEqual(hit.box, target)
 
     def test_predicate_bool_without_box_misses(self):
         detector = PredicateDetector(lambda f: True)
@@ -515,6 +543,7 @@ class TestWaitActionResult(unittest.TestCase):
             time_out=1,
         )
         self.assertTrue(result)
+        assert isinstance(result, Hit)
         self.assertEqual(result.box, box(9, 9))
         self.assertEqual(len(self.actions), 1)
 
@@ -590,7 +619,6 @@ class TestWaitActionResult(unittest.TestCase):
 
     def test_while_condition_c_hit_ends_success(self):
         """C 在持续阶段命中 → 结束并判定成功。"""
-        time_holder = {}
 
         call_count = {"n": 0}
 
@@ -673,6 +701,7 @@ class TestWaitActionResult(unittest.TestCase):
             expect=_always(box(10, 10)),
         )
         self.assertTrue(result)
+        assert isinstance(result, Hit)
         self.assertEqual(result.box, box(10, 10))
         self.assertEqual(len(count), 1)
 
@@ -685,6 +714,7 @@ class TestWaitActionResult(unittest.TestCase):
             expect=detector,
         )
         self.assertIs(result, expected_hit)
+        assert isinstance(result, Hit)
         self.assertEqual(result.box, box(12, 34))
         self.assertEqual(result.text, "confirm")
 
@@ -753,11 +783,36 @@ class TestWaitActionResult(unittest.TestCase):
     def test_zero_arg_action_raising_type_error_not_wrapped(self):
         """0 参数动作内部抛出 TypeError 时，不应被转为 'takes 0 positional arguments but 1 was given'。"""
         def bad_action():
-            return 1 + "a"
+            return 1 + "a"  # ty: ignore[unsupported-operator]  刻意触发 TypeError 验证不被误包装
 
         with self.assertRaises(TypeError) as ctx:
             self.task.wait_action_result(action=bad_action)
         self.assertIn("unsupported operand type", str(ctx.exception))
+
+
+class TestScrollDelay(unittest.TestCase):
+    def test_scroll_waits_after_operation(self):
+        from unittest.mock import patch
+
+        calls = []
+
+        class MockBaseTask:
+            def scroll(self, x, y, count):
+                calls.append(("scroll", x, y, count))
+
+        class Task(FrameworkOverrideMixin, MockBaseTask):
+            def get_game_hwnd(self):
+                return 1
+
+            def sleep(self, timeout):
+                calls.append(("sleep", timeout))
+
+        def run_at_window(_hwnd, func, _x, _y, _wait, *args):
+            func(*args)
+
+        with patch("src.core.base_mixin.framework_override_mixin.run_at_window_pos", side_effect=run_at_window):
+            Task().scroll(10, 20, -3, after_sleep=0.42)
+        self.assertEqual(calls, [("scroll", 10, 20, -3), ("sleep", 0.42)])
 
 
 class TestFrameworkOverrideClick(unittest.TestCase):

@@ -7,6 +7,8 @@ windows.interaction 中引用。
 """
 import ctypes
 import time
+from functools import wraps
+from threading import RLock
 
 import win32api
 import win32con
@@ -31,10 +33,20 @@ class RECT(ctypes.Structure):
                 ("bottom", ctypes.c_long)]
 
 
+def _serialized_input(method):
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self.input_lock:
+            return method(self, *args, **kwargs)
+
+    return locked
+
+
 class GameInteraction(PostMessageInteraction):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.input_lock = RLock()
         self.cursor_position = None
         self._pressed_keys = {}  # 已成功按下的按键计数映射（规范化身份 -> 次数）
         self.keyboard = Controller()
@@ -80,15 +92,15 @@ class GameInteraction(PostMessageInteraction):
 
     def _restore_cursor(self):
         """恢复调用前的鼠标位置。"""
-        if self.move_Cursor:
+        if self.move_Cursor and self.cursor_position is not None:
             time.sleep(0.1)
             win32api.SetCursorPos(self.cursor_position)
             self.move_Cursor = False
 
+    @_serialized_input
     def click(self, x=-1, y=-1, move_back=False, name=None, down_time=0.001, move=True, key="left"):
         if key == "middle":
-            self._click_middle(x, y, down_time)
-            return
+            return self._click_middle(x, y, down_time)
 
         self.try_activate()
 
@@ -102,6 +114,7 @@ class GameInteraction(PostMessageInteraction):
         if x >= 0:
             self._restore_cursor()
 
+    @_serialized_input
     def mouse_down(self, x=-1, y=-1, name=None, key="right"):
         """按下鼠标按钮（保持按下状态）。"""
         self.try_activate()
@@ -112,7 +125,8 @@ class GameInteraction(PostMessageInteraction):
         self.post(btn_down, btn_mk, self.click_pos)
         self._mouse_button_down = True
 
-    def mouse_up(self, name=None, key="right"):
+    @_serialized_input
+    def mouse_up(self, key="right", name=None):
         """释放鼠标按钮。"""
         if not self._mouse_button_down:
             return
@@ -122,7 +136,7 @@ class GameInteraction(PostMessageInteraction):
         self._restore_cursor()
         self._mouse_button_down = False
 
-    def _click_middle(self, x=-1, y=-1, down_time=0.001):
+    def _click_middle(self, x=-1, y=-1, down_time=0.001) -> bool:
         """真实鼠标事件点击中键。
 
         PostMessage 的鼠标消息在游戏窗口未真实激活时可能被游戏丢弃，
@@ -130,7 +144,7 @@ class GameInteraction(PostMessageInteraction):
         """
         hwnd = self.hwnd_window.hwnd
         if not active_and_send_mouse_delta(hwnd, only_activate=True):
-            return
+            return False
         if x < 0:
             x = round(self.capture.width * 0.5)
             y = round(self.capture.height * 0.5)
@@ -140,6 +154,7 @@ class GameInteraction(PostMessageInteraction):
         ctypes.windll.user32.mouse_event(MOUSEEVENTF_MIDDLEDOWN, 0, 0, 0, 0)
         time.sleep(max(down_time, 0.02))
         ctypes.windll.user32.mouse_event(MOUSEEVENTF_MIDDLEUP, 0, 0, 0, 0)
+        return True
 
     def send(self, msg, wparam, lparam):
         win32gui.SendMessage(self.hwnd, msg, wparam, lparam)
@@ -183,6 +198,7 @@ class GameInteraction(PostMessageInteraction):
             return "esc"
         return k
 
+    @_serialized_input
     def send_key_down(self, key, activate=True):
         """发送按键按下。所有按键统一走 pynput，需要窗口处于前台。"""
         if activate:
@@ -208,6 +224,7 @@ class GameInteraction(PostMessageInteraction):
         self._pressed_keys[norm] = self._pressed_keys.get(norm, 0) + 1
         return True
 
+    @_serialized_input
     def send_key_up(self, key):
         # 配对保护：仅释放实际按下过的按键，避免向原前台应用发送未配对释放
         norm = self._normalize_key(key)
