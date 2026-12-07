@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from cloud.route import RunRouteTask
+from cloud.route_recovery import CloudRouteStalled, ShinyProgress
 from src.core.base_game_task import BaseGameTask
 from src.interaction.cloud_game import CloudInteraction, key_fields
 from src.route.navigation import RouteNavigationError, RouteNavigationMixin, RoutePathBlocked
@@ -12,6 +13,24 @@ from src.route.store import RoutePose
 
 
 class CloudTests(unittest.TestCase):
+    def test_route_reconnect_budget_resets_only_after_a_completed_point(self):
+        task, scheduler = Mock(), Mock()
+        scheduler._retry_route.return_value = True
+        ShinyProgress(task, scheduler).attach()
+        error = RouteNavigationError("lost position")
+        retried = set()
+        self.assertTrue(scheduler._retry_route(error, 1, retried))
+        task.reconnect_cloud_stream.assert_not_called()
+        self.assertTrue(scheduler._retry_route(error, 1, retried))
+        task.reconnect_cloud_stream.assert_called_once_with(task)
+        self.assertTrue(scheduler._retry_route(error, 1, retried))
+        with self.assertRaises(CloudRouteStalled):
+            scheduler._retry_route(error, 1, retried)
+        scheduler.on_point(1, 1)
+        self.assertTrue(scheduler._retry_route(error, 2, retried))
+        self.assertTrue(scheduler._retry_route(error, 2, retried))
+        self.assertEqual(task.reconnect_cloud_stream.call_args_list, [call(task), call(task)])
+
     def test_preloaded_route_and_map_send_mouse_only_to_the_bound_browser(self):
         import pyautogui
 
