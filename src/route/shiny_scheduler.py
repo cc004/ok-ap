@@ -140,6 +140,10 @@ class ShinyScheduler(DefaultScheduler):
             engaged |= fought
             if fought:
                 frame = self._wait_for_field_after_combat()
+                # Handle a visible follow-up before turning, even on the last view.
+                # Limit this to one extra fight per view so a lingering HUD cannot hold the sweep here.
+                if (self.has_target_lock(frame) or battle_visible(frame)) and self._search_view(frame):
+                    frame = self._wait_for_field_after_combat()
             if side == 3:
                 break
             if fought:
