@@ -2,13 +2,15 @@
 
 import math
 
+from cloud.route_recovery import CloudRouteRecovery
+
 from src.data.page import page_menu
 from src.image.route_navigation import minimap_heading
 from src.route.navigation import DIRECTIONS, RouteNavigationError, RoutePathBlocked, party_and_minimap_visible
 from src.tasks.onetime.run_route_task import RunRouteTask as NativeRunRouteTask
 
 
-class RunRouteTask(NativeRunRouteTask):
+class RunRouteTask(CloudRouteRecovery, NativeRunRouteTask):
     def _map_hud(self, frame):
         return super()._map_hud(frame) or party_and_minimap_visible(frame)
 

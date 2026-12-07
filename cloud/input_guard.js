@@ -63,6 +63,24 @@
   const editable = el => el?.closest('input,textarea,[contenteditable],iframe');
   const keyTarget = (host, el) => el && !editable(el) && !el.closest('button,a[href]') &&
     (el === document.body || el === document.documentElement || host.contains(el));
+  function keyboardFocus(s) {
+    const active = document.activeElement;
+    if (active !== document.body && active !== document.documentElement) return active;
+    // A key targeted at BODY bubbles to window, but never through the game container.
+    if (pressed.size || !keyTarget(s.host,s.el)) return null;
+    if (!s.el.hasAttribute('tabindex')) s.el.setAttribute('tabindex','-1');
+    s.el.focus({preventScroll:true});
+    const current = currentSurface();
+    return current?.host === s.host && current.el === s.el && document.activeElement === s.el ? s.el : null;
+  }
+  let mapDown = 0, mapUp = 0;
+  Object.defineProperty(window, '__okApMapInput', {value:() => {
+    const s = currentSurface();
+    if (!s) return null;
+    const where = el => !el ? 'none' : s.host.contains(el) ? (keyTarget(s.host,el) ? 'game' : 'control') :
+      (el === document.body || el === document.documentElement) ? 'page' : 'outside';
+    return {focus:where(document.activeElement), lock:where(document.pointerLockElement), down:mapDown, up:mapUp};
+  }});
   const sameSurface = g => location.pathname === g.path && document.getElementById('gameVideo') === g.host &&
     g.host.querySelector('video#WelinkGameVideo,canvas#WelinkGameVideo') === g.el;
   const safeFocus = g => !editable(document.activeElement) && (document.activeElement === g.focus ||
@@ -101,7 +119,9 @@
   Object.defineProperty(window, '__okApArm', {value:(action, id, px, py, until) => {
     const s = currentSurface();
     if (!s) return null;
-    const key = id.startsWith('key:'), focus = document.activeElement;
+    const key = id.startsWith('key:');
+    // The map hotkey re-enters game keyboard control after a desktop or HUD transition.
+    const focus = id === 'key:KeyM' && action === 'down' ? keyboardFocus(s) : document.activeElement;
     const [x,y] = project(s,px,py);
     const target = key ? focus : document.elementFromPoint(x,y);
     if (!target || editable(target) || !(key ? keyTarget(s.host,target) : s.host.contains(target))) return null;
@@ -183,6 +203,15 @@
       }
     }
     if (allowed) {
+      if (key && e.code === 'KeyM' && s && e.composedPath().includes(s.host)) {
+        const count = event => {
+          if (event !== e) return;
+          if (e.type === 'keydown') mapDown++;
+          if (e.type === 'keyup') mapUp++;
+        };
+        s.host.addEventListener(e.type,count,true);
+        setTimeout(() => s.host.removeEventListener(e.type,count,true),0);
+      }
       Object.defineProperty(e,'timeStamp',{value:performance.now()});
       return;
     }
