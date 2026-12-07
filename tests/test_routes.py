@@ -1943,19 +1943,28 @@ class TestHuntSequence(unittest.TestCase):
     def test_final_view_fights_a_visible_follow_up_once_even_if_the_marker_persists(self):
         task = Mock(tr=str)
         scheduler = ShinyScheduler(task, None)
-        scheduler.combat = Mock()
+        combat = Mock()
+        scheduler.combat = combat
         empty = np.zeros((1080, 1920, 3), np.uint8)
         locked = empty.copy()
         locked[246:334, 720:840] = cv2.imread(str(FIXTURES / "kibo/locked_butterfly.png"))
         # First three angles are empty, the last one finds an enemy on arrival.
         task.next_frame.side_effect = lambda: locked if task._route_turn.call_count == 3 else empty
-        scheduler.combat.acquire_target.return_value = empty
+        combat.acquire_target.return_value = empty
         scheduler._wait_for_field_after_combat = Mock(return_value=locked)
+
+        def fight(*, raise_if_not_found):
+            combat.last_result.reason = ("combat ended" if combat.combat_once.call_count == 1
+                                         else ShinyRouteCombat.REPOSITION_REASON)
+            return True
+
+        combat.combat_once.side_effect = fight
         with patch("src.route.shiny_scheduler.minimap_heading", return_value=None):
             self.assertTrue(scheduler._clear_site())
-        self.assertEqual(scheduler.combat.combat_once.call_count, 2)
-        self.assertEqual(scheduler.combat.acquire_target.call_count, 3)
+        self.assertEqual(combat.combat_once.call_count, 2)
+        self.assertEqual(combat.acquire_target.call_count, 3)
         self.assertEqual(task._route_turn.call_count, 3)
+        task._pulse.assert_not_called()
 
     def test_sweep_adapts_to_a_different_mouse_sensitivity_without_extra_turns(self):
         task = Mock(tr=str)
