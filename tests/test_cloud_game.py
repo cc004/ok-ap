@@ -46,7 +46,8 @@ class CloudTests(unittest.TestCase):
                     return SimpleNamespace(name=key, type_id="walk", directory=SimpleNamespace(name=key))
 
                 @contextmanager
-                def watching(type_id, route, **kwargs):
+                def watching(type_id, route=None, *, control=None, scheduler=None):
+                    assert route is not None
                     fail_once("setup")
                     def execute():
                         if stage == "release" and len(attempted) == 1:
@@ -153,11 +154,10 @@ class CloudTests(unittest.TestCase):
                 ("ended", False, CombatTeamError("missing Metsa"), 2),
                 ("start", False, CloudStreamInterrupted("start"), 2)):
             with self.subTest(phase=phase):
-                task = object.__new__(RunRouteTask)
+                task = RunRouteTask(Mock(), SimpleNamespace(tr=str))
                 task._repeat_queue = True
                 task.logger = Mock()
-                task._executor = Mock()
-                task.loop = lambda **kwargs: iter(range(4))
+                task.executor.check_enabled.side_effect = [None] * 4 + [AssertionError("unexpected retry")]
                 task.watching = Mock(return_value=nullcontext())
                 task.reconnect_cloud_stream = Mock(side_effect=[TimeoutError(), None])
                 with (patch.object(NativeRoute, "run_route", side_effect=[failure, None]) as run,
@@ -173,10 +173,9 @@ class CloudTests(unittest.TestCase):
     def test_player_pause_is_never_converted_to_a_repeat(self):
         from src.tasks.onetime.run_route_task import RunRouteTask as NativeRoute
 
-        task = object.__new__(RunRouteTask)
+        task = RunRouteTask(Mock(), SimpleNamespace(tr=str))
         task._repeat_queue = True
-        task._executor = Mock()
-        task.loop = lambda **kwargs: iter(range(2))
+        task.executor.check_enabled.side_effect = [None, None, AssertionError("unexpected retry after stop")]
         task.reconnect_cloud_stream = Mock()
         for stop in (RoutePause("shiny", None), TaskDisabledException()):
             with patch.object(NativeRoute, "run_route", side_effect=stop), self.assertRaises(type(stop)):
