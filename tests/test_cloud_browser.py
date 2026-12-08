@@ -49,6 +49,29 @@ class OfflineBrowser(browser.BrowserSession):
 
 
 class BrowserTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("OK_AP_CLOUD_TEST") == "1", "requires Windows with Microsoft Edge")
+    def test_official_exit_overlay_and_queue_control(self):
+        from playwright.sync_api import sync_playwright
+
+        from cloud.stream_recovery import PAGE
+
+        with sync_playwright() as pw:
+            edge = pw.chromium.launch(channel="msedge", headless=True)
+            page = edge.new_page()
+            page.route("**/*", lambda route: route.fulfill(body="<body></body>", content_type="text/html"))
+            page.goto(browser.ORIGIN + "/cloudgame/play")
+            page.set_content("<button>退出游戏</button>")
+            self.assertEqual(page.evaluate(PAGE, {}), "play")
+            page.set_content("<div role=dialog><p>游戏退出</p><span>错误码：1020</span></div>")
+            self.assertEqual(page.evaluate(PAGE, {}), "ended")
+            page.goto(browser.ORIGIN + "/cloudgame")
+            page.set_content("<p>正在排队</p><button>开始游戏</button>")
+            self.assertEqual(page.evaluate(PAGE, {"phase":"start","action":"enter"}), "queue")
+            page.set_content("<button onclick='this.dataset.entered=1'>开始游戏</button>")
+            self.assertEqual(page.evaluate(PAGE, {"phase":"start","action":"enter"}), "entering")
+            self.assertEqual(page.locator("button").get_attribute("data-entered"), "1")
+            edge.close()
+
     def test_check_opens_and_closes_the_requested_browser_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             for args, expected in [([], browser.PROFILE), (["--backend", "browser", "--profile", tmp], Path(tmp).resolve())]:

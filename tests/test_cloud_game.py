@@ -1,11 +1,16 @@
 import threading
 import time
 import unittest
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+from ok.task.exceptions import TaskDisabledException
+
 from cloud.route import RunRouteTask
 from cloud.route_recovery import CloudRouteStalled, ShinyProgress
+from cloud.stream_recovery import CloudStreamInterrupted, recover_stream
+from src.combat import CombatTeamError
 from src.core.base_game_task import BaseGameTask
 from src.interaction.cloud_game import CloudInteraction, key_fields
 from src.route.navigation import RouteNavigationError, RouteNavigationMixin, RoutePathBlocked
@@ -13,6 +18,65 @@ from src.route.store import RoutePose
 
 
 class CloudTests(unittest.TestCase):
+    def test_confirmed_error_exhausts_refresh_budget_without_waiting_out_the_login_timeout(self):
+        task = Mock()
+        task._repeat_queue = True
+        now = [0]
+        task.active_time.side_effect = lambda: now[0]
+
+        def ticks(**kwargs):
+            for now[0] in range(301):
+                yield
+
+        task.loop = ticks
+
+        def page(session, action="read", phase=None):
+            return "reloading" if action == "reload" else "error"
+
+        with patch("cloud.stream_recovery._page", side_effect=page) as read, self.assertRaises(TimeoutError):
+            recover_stream(task)
+        self.assertEqual(sum(args.args[1:2] == ("reload",) for args in read.call_args_list), 2)
+        self.assertEqual(now[0], 30)
+
+    def test_repeating_cloud_route_skips_team_error_but_replays_an_interrupted_lap(self):
+        from src.tasks.onetime.run_route_task import RunRouteTask as NativeRoute
+
+        for phase, field, failure, expected_runs in (
+                ("play", True, CombatTeamError("missing Metsa"), 1),
+                ("play", False, CombatTeamError("loading screen"), 2),
+                ("ended", False, CombatTeamError("missing Metsa"), 2),
+                ("start", False, CloudStreamInterrupted("start"), 2)):
+            with self.subTest(phase=phase):
+                task = object.__new__(RunRouteTask)
+                task._repeat_queue = True
+                task.logger = Mock()
+                task._executor = Mock()
+                task.loop = lambda **kwargs: iter(range(4))
+                task.watching = Mock(return_value=nullcontext())
+                task.reconnect_cloud_stream = Mock(side_effect=[TimeoutError(), None])
+                with (patch.object(NativeRoute, "run_route", side_effect=[failure, None]) as run,
+                      patch("cloud.route_recovery._page", return_value=phase),
+                      patch("cloud.route_recovery.party_and_minimap_visible", return_value=field),
+                      patch("cloud.route_recovery.battle_visible", return_value=False)):
+                    task.run_route(SimpleNamespace(type_id="shiny"))
+                self.assertEqual(run.call_count, expected_runs)
+                self.assertEqual(task.reconnect_cloud_stream.call_count, 2 if expected_runs == 2 else 0)
+                self.assertFalse(task._watch_stream)
+
+    def test_player_pause_is_never_converted_to_a_repeat(self):
+        from src.route.base_scheduler import RoutePause
+        from src.tasks.onetime.run_route_task import RunRouteTask as NativeRoute
+
+        task = object.__new__(RunRouteTask)
+        task._repeat_queue = True
+        task._executor = Mock()
+        task.loop = lambda **kwargs: iter(range(2))
+        task.reconnect_cloud_stream = Mock()
+        for stop in (RoutePause("shiny", None), TaskDisabledException()):
+            with patch.object(NativeRoute, "run_route", side_effect=stop), self.assertRaises(type(stop)):
+                task.run_route(SimpleNamespace(type_id="shiny"))
+        task.reconnect_cloud_stream.assert_not_called()
+
     def test_route_reconnect_budget_resets_only_after_a_completed_point(self):
         task, scheduler = Mock(), Mock()
         scheduler._retry_route.return_value = True

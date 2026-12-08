@@ -267,14 +267,23 @@ class CloudInteraction(BaseInteraction):
             time.sleep(delay)
         return True
 
+    def release_inputs(self):
+        with self.lock:
+            self._call("release")
+            self._clear_inputs()
+
+    def _clear_inputs(self):
+        self.keys.clear()
+        self.key_deadlines.clear()
+        self._route_checks.clear()
+        self._suspended.clear()
+        self._releasing_keys.clear()
+        self.buttons.clear()
+        self._releasing_buttons.clear()
+
     def on_destroy(self):
         with self.lock:
             if self.capture and self.capture.session.connected():
-                self._call("release")
-            self.keys.clear()
-            self.key_deadlines.clear()
-            self._route_checks.clear()
-            self._suspended.clear()
-            self._releasing_keys.clear()
-            self.buttons.clear()
-            self._releasing_buttons.clear()
+                self.release_inputs()
+            else:
+                self._clear_inputs()

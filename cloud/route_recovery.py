@@ -1,11 +1,14 @@
 """Bound recovery of cloud input failures without changing a recorded route."""
-from ok.task.exceptions import TaskDisabledException
+import math
+
+from ok.task.exceptions import FinishedException, TaskDisabledException
 from playwright.async_api import Error as PlaywrightError
 
-from cloud.stream_recovery import recover_stream
+from cloud.stream_recovery import CloudStreamInterrupted, _page, recover_stream
 from src.combat.combat_state import CombatOutcome
 from src.core.base_mixin.map_mixin import MapUnavailableError
-from src.route.navigation import RouteNavigationError
+from src.image.combat_hud import battle_visible
+from src.route.navigation import RouteNavigationError, party_and_minimap_visible
 from src.route.shiny_scheduler import ShinyScheduler
 from src.tasks.onetime.run_route_task import RunRouteTask as NativeRunRouteTask
 
@@ -19,7 +22,73 @@ class NoRouteProgress(RouteNavigationError):
 
 
 class CloudRouteRecovery(NativeRunRouteTask):
-    reconnect_cloud_stream = staticmethod(recover_stream)
+    _repeat_queue = False
+    _watch_stream = False
+    _next_stream_check = 0.
+
+    def reconnect_cloud_stream(self, task):
+        return recover_stream(task, allow_start=self._repeat_queue)
+
+    def run(self):
+        self._repeat_queue = not self.single_route_key and bool(self.config.get(self.repeat_config_key))
+        try:
+            return super().run()
+        finally:
+            self._repeat_queue = False
+
+    def _inspect_frame(self, frame):
+        if self._watch_stream and (frame is None or self.active_time() >= self._next_stream_check):
+            self._next_stream_check = self.active_time() + 2
+            phase = _page(self.executor.interaction.capture.session)
+            if phase != "play":
+                raise CloudStreamInterrupted(phase)
+        return super()._inspect_frame(frame)
+
+    def run_route(self, route, *, scheduler=None):
+        if not self._repeat_queue or route.type_id != "shiny":
+            return super().run_route(route, scheduler=scheduler)
+        device = self.executor.interaction
+        for _ in self.loop(time_out=math.inf, yield_frame=False):
+            self.executor.check_enabled()
+            self._watch_stream = True
+            try:
+                return super().run_route(route, scheduler=scheduler)
+            except (TaskDisabledException, FinishedException):
+                raise
+            except Exception as exc:
+                self.logger.warning(f"Cloud route interrupted: {type(exc).__name__}: {exc}")
+                lost = isinstance(exc, CloudStreamInterrupted)
+            finally:
+                self._watch_stream = False
+
+            # The queue owns the lap counter. A playable field may skip a failed
+            # pass, but a stream outage must retry this same queue entry.
+            self.executor.check_enabled()
+            try:
+                device.release_inputs()
+                frame = device.capture.get_frame() if not lost and _page(device.capture.session) == "play" else None
+                if frame is not None and (party_and_minimap_visible(frame) or battle_visible(frame)):
+                    self.logger.warning("Cloud route: 跳过本次未完成的路线，继续队列")
+                    self.executor.sleep(3)
+                    return
+            except (TaskDisabledException, FinishedException):
+                raise
+            except Exception as exc:
+                self.logger.warning(f"Cloud route: waiting for stream or input release: {exc}")
+
+            with self.watching(route.type_id, route, scheduler=scheduler):
+                for _ in self.loop(time_out=math.inf, yield_frame=False):
+                    self.executor.check_enabled()
+                    try:
+                        self.reconnect_cloud_stream(self)
+                        device.release_inputs()
+                        self.logger.info("Cloud route: 串流已恢复，从本轮起点继续")
+                        break
+                    except (TaskDisabledException, FinishedException):
+                        raise
+                    except Exception as exc:
+                        self.logger.warning(f"Cloud recovery: 保留当前轮次，15 秒后重试：{exc}")
+                        self.executor.sleep(15)
 
     def _map_input_state(self):
         session = self.executor.interaction.capture.session
@@ -107,11 +176,15 @@ class ShinyProgress:
         raise CloudRouteStalled(message)
 
     def retry(self, exc, segment, retried):
+        if isinstance(exc, CloudStreamInterrupted):
+            return False
         if not self.allow_retry(exc, segment, retried):
             return False
         self.failures += 1
         if self.failures < 2 and not isinstance(exc, NoRouteProgress):
             return True
+        if self.task._watch_stream is True:
+            return False  # The repeat queue distinguishes a failed pass from a lost stream.
         if self.reconnected or not self.task.reconnect_cloud_stream:
             self.stop(f"云游戏路线恢复后仍未推进，已停止重试。最近错误为 {exc}")
         self.reconnected = True
