@@ -1,7 +1,7 @@
 import threading
 import time
 import unittest
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
@@ -13,11 +13,117 @@ from cloud.stream_recovery import CloudStreamInterrupted, recover_stream
 from src.combat import CombatTeamError
 from src.core.base_game_task import BaseGameTask
 from src.interaction.cloud_game import CloudInteraction, key_fields
+from src.route.base_scheduler import RoutePause
 from src.route.navigation import RouteNavigationError, RouteNavigationMixin, RoutePathBlocked
 from src.route.store import RoutePose
 
 
 class CloudTests(unittest.TestCase):
+    def test_repeat_queue_recovers_from_failures_at_each_stage(self):
+        from src.tasks.onetime import run_route_task as native
+
+        for stage in ("queue", "load", "status", "setup", "route", "cleanup", "release"):
+            with self.subTest(stage=stage):
+                task = RunRouteTask(Mock(), SimpleNamespace(tr=str))
+                task.config = {"路线队列": ["a", "b"], "循环运行": True}
+                task.executor.exit_event = threading.Event()
+                task.executor.exit_event.wait = Mock(return_value=False)
+                task.logger = Mock()
+                attempted, completed = [], []
+                failure = ArithmeticError(stage)
+
+                def fail_once(name):
+                    if name == stage and len(attempted) == 1:
+                        raise failure
+
+                def queue():
+                    attempted.append(len(attempted) + 1)
+                    fail_once("queue")
+                    return ("a", "b")
+
+                def load(key):
+                    fail_once("load")
+                    return SimpleNamespace(name=key, type_id="walk", directory=SimpleNamespace(name=key))
+
+                @contextmanager
+                def watching(type_id, route, **kwargs):
+                    fail_once("setup")
+                    def execute():
+                        if stage == "release" and len(attempted) == 1:
+                            raise failure
+                        fail_once("route")
+                    yield SimpleNamespace(execute=execute)
+                    fail_once("cleanup")
+                    completed.append(route.name)
+                    if route.name == "b":
+                        task.executor.exit_event.set()
+
+                task._configured_queue = queue
+                task.watching = watching
+                task.executor.check_enabled.side_effect = [None] * 16 + [TaskDisabledException()]
+                task.info_set = Mock(side_effect=lambda *args: fail_once("status"))
+                release = task.executor.interaction.release_inputs
+                if stage == "release":
+                    release.side_effect = [OSError("device busy"), None]
+                with patch.object(native.route_store, "load", side_effect=load):
+                    task.run()
+                self.assertEqual(completed, ["a", "b"])
+                self.assertEqual(attempted, [1, 2])
+                self.assertEqual(task.info_set.call_args_list[-2], call("轮次", 3 if stage == "release" else 2))
+                self.assertEqual(release.call_count, 2 if stage == "release" else 1)
+                self.assertFalse(task._repeat_queue)
+
+    def test_repeat_queue_propagates_player_control_at_the_outer_boundary(self):
+        for exc in (RoutePause("shiny", None), TaskDisabledException()):
+            task = RunRouteTask(Mock(), SimpleNamespace(tr=str))
+            task.executor.exit_event = threading.Event()
+            task.config = {"路线队列": ["a"], "循环运行": True}
+            task._run_cycle = Mock(side_effect=exc)
+            with nullcontext() if isinstance(exc, RoutePause) else self.assertRaises(TaskDisabledException):
+                task.run()
+            task._run_cycle.assert_called_once_with(("a",), 1)
+            task.executor.interaction.release_inputs.assert_not_called()
+
+    def test_internal_disable_signal_only_ends_the_current_pass(self):
+        task = RunRouteTask(Mock(), SimpleNamespace(tr=str))
+        task._enabled = True
+        task.executor.current_task = task
+        task.executor.exit_event = threading.Event()
+        task.executor.exit_event.wait = Mock(return_value=False)
+        task.config = {"路线队列": ["a"], "循环运行": True}
+        task.logger = Mock()
+        task._run_cycle = Mock(side_effect=[TaskDisabledException(), RoutePause("shiny", None)])
+        task.run()
+        self.assertEqual(task._run_cycle.call_args_list, [call(("a",), 1), call(("a",), 2)])
+        task.executor.interaction.release_inputs.assert_called_once_with()
+
+    def test_unexpected_reconnect_error_ends_the_pass_and_restarts_at_the_first_route(self):
+        from src.tasks.onetime import run_route_task as native
+
+        task = RunRouteTask(Mock(), SimpleNamespace(tr=str))
+        task.config = {"路线队列": ["a", "b", "c"], "循环运行": True}
+        task.executor.exit_event = threading.Event()
+        task.executor.exit_event.wait = Mock(return_value=False)
+        task.executor.check_enabled.side_effect = [None] * 25 + [TaskDisabledException()]
+        task.logger = Mock()
+        task.watching = Mock(return_value=nullcontext())
+        task.reconnect_cloud_stream = Mock(side_effect=KeyError("unexpected recovery error"))
+        visits = []
+
+        def dispatch(route, **kwargs):
+            visits.append((task.info["轮次"], route.name))
+            if visits == [("1", "a"), ("1", "b")]:
+                raise CloudStreamInterrupted("ended")
+            if route.name == "c":
+                task.executor.exit_event.set()
+
+        with (patch.object(native.route_store, "load", side_effect=lambda key: SimpleNamespace(name=key, type_id="shiny")),
+              patch.object(native.RunRouteTask, "run_route", side_effect=dispatch)):
+            task.run()
+        self.assertEqual(visits, [("1", "a"), ("1", "b"), ("2", "a"), ("2", "b"), ("2", "c")])
+        task.reconnect_cloud_stream.assert_called_once_with(task)
+        task.executor.interaction.release_inputs.assert_called_once_with()
+
     def test_confirmed_error_exhausts_refresh_budget_without_waiting_out_the_login_timeout(self):
         task = Mock()
         task._repeat_queue = True
@@ -57,14 +163,14 @@ class CloudTests(unittest.TestCase):
                 with (patch.object(NativeRoute, "run_route", side_effect=[failure, None]) as run,
                       patch("cloud.route_recovery._page", return_value=phase),
                       patch("cloud.route_recovery.party_and_minimap_visible", return_value=field),
-                      patch("cloud.route_recovery.battle_visible", return_value=False)):
+                      patch("cloud.route_recovery.battle_visible", return_value=False),
+                      self.assertRaises(CombatTeamError) if expected_runs == 1 else nullcontext()):
                     task.run_route(SimpleNamespace(type_id="shiny"))
                 self.assertEqual(run.call_count, expected_runs)
                 self.assertEqual(task.reconnect_cloud_stream.call_count, 2 if expected_runs == 2 else 0)
                 self.assertFalse(task._watch_stream)
 
     def test_player_pause_is_never_converted_to_a_repeat(self):
-        from src.route.base_scheduler import RoutePause
         from src.tasks.onetime.run_route_task import RunRouteTask as NativeRoute
 
         task = object.__new__(RunRouteTask)

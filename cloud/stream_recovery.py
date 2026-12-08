@@ -95,7 +95,7 @@ def recover_stream(task, *, allow_start=False, title_point=_title_point):
             _check_task(task)
             released = session.call("release")
             if not released and phase not in ("ended", "error"):
-                raise RuntimeError("尚未确认所有云游戏按键已释放")
+                raise ConnectionError("尚未确认所有云游戏按键已释放")
             _check_task(task)
             result = _page(session, "lobby", phase) if refreshes and phase in ("ended", "error") else None
             if result != "navigating":
