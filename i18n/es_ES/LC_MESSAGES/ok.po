@@ -1536,3 +1536,7 @@ msgstr "Subrutas"
 
 msgid "请先为每条子路线录制至少一个途径点。"
 msgstr "Graba primero al menos un punto de ruta para cada subruta."
+
+#: cloud/launcher.py
+msgid "官方云游戏"
+msgstr "Juego en la nube oficial"

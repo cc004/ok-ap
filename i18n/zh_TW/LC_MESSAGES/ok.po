@@ -1536,3 +1536,7 @@ msgstr "子路線清單"
 
 msgid "请先为每条子路线录制至少一个途径点。"
 msgstr "請先為每條子路線錄製至少一個途徑點。"
+
+#: cloud/launcher.py
+msgid "官方云游戏"
+msgstr "官方雲端遊戲"

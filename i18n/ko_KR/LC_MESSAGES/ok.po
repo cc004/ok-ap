@@ -1536,3 +1536,7 @@ msgstr "하위 경로 목록"
 
 msgid "请先为每条子路线录制至少一个途径点。"
 msgstr "먼저 모든 하위 경로에 최소 1개의 경유지를 녹화해 주세요."
+
+#: cloud/launcher.py
+msgid "官方云游戏"
+msgstr "공식 클라우드 게임"

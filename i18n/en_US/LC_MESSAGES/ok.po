@@ -1536,3 +1536,7 @@ msgstr "Sub-routes"
 
 msgid "请先为每条子路线录制至少一个途径点。"
 msgstr "Record at least one waypoint for every sub-route first."
+
+#: cloud/launcher.py
+msgid "官方云游戏"
+msgstr "Official Cloud Game"

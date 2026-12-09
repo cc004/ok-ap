@@ -5,12 +5,14 @@ from contextlib import contextmanager
 import numpy as np
 import psutil
 import pywintypes
+import win32con
 import win32gui
 import win32process
 from ok.device.capture import CAPTURE_BUSY_WAIT
 from ok.task.exceptions import CaptureException
 
 from src.interaction.child_session import child_session_window_id, is_child_session_window
+from src.interaction.cloud_game import CloudCapture
 from src.interaction.mouse import active_and_send_mouse_delta
 
 
@@ -78,6 +80,31 @@ def foreground_capture_window(device, method):
     """在当前游戏窗口置前后允许取帧，返回结果前再次核对捕获目标与焦点。"""
     if method is None:
         raise ManualCaptureError("请先连接游戏窗口，再截图。")
+    if isinstance(method, CloudCapture):
+        hwnd = method.hwnd_window.hwnd
+
+        def focused():
+            return (
+                device.capture_method is method
+                and method.connected()
+                and method.hwnd_window.hwnd == hwnd
+                and win32gui.GetForegroundWindow() == hwnd
+                and not win32gui.IsIconic(hwnd)
+            )
+
+        try:
+            if device.capture_method is method and method.connected() and not focused():
+                if win32gui.IsIconic(hwnd):
+                    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+                win32gui.SetForegroundWindow(hwnd)
+            if not focused():
+                raise ManualCaptureError("无法将游戏窗口置于前台，已取消截图。")
+            yield method
+            if not focused():
+                raise ManualCaptureError("截图时游戏窗口已失去焦点，请重试。")
+        except pywintypes.error as exc:
+            raise ManualCaptureError("无法确认云游戏窗口的焦点。") from exc
+        return
     window = getattr(device, "hwnd_window", None)
     try:
         focused = device.capture_method is method and _focus_capture_window(window, device)
