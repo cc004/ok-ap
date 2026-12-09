@@ -1,0 +1,175 @@
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import win32con
+import win32gui
+from ok import og
+from ok.device.interaction import BaseInteraction
+from ok.ui.qt.shell.connection import ConnectionPopover
+from PySide6.QtWidgets import QApplication, QWidget
+
+from cloud import browser
+from cloud.launcher import WindowDevices
+from cloud.window_route import RunRouteTask
+from src.core.game_window import ManualCaptureError, capture_manual_frame
+from src.interaction import mouse
+from src.interaction.cloud_game import CloudCapture, CloudInteraction
+from tests.test_cloud_browser import FIXTURE_ORIGIN, OfflineBrowser
+
+
+class WindowChoiceTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("ok.device.DeviceManager.Config", side_effect=lambda _, defaults: defaults.copy()))
+        self.enterContext(patch("ok.device.DeviceManager.Handler"))
+        self.enterContext(patch("ok.device.DeviceManager.HwndWindow"))
+        self.native_capture = self.enterContext(patch("ok.device.DeviceManager.update_capture_method")).return_value
+        self.native_capture.connected.return_value = False
+        self.app = SimpleNamespace(tr=lambda key: key, overlay_state=lambda: {"boxes": False})
+        self.executor = SimpleNamespace(paused=True, current_task=None, current_job=None, exclusive_owner=None)
+        self.enterContext(patch.object(og, "app", self.app))
+        self.enterContext(patch.object(og, "executor", self.executor))
+        self.manager = WindowDevices({"windows": {"exe": ["game.exe"], "interaction": [NativeInteraction]}},
+                                     threading.Event(), None)
+        self.manager.executor = self.executor
+        self.enterContext(patch.object(og, "device_manager", self.manager))
+        self.addCleanup(self.manager.close)
+        self.manager.device_dict["pc"] = {"imei": "pc", "device": "windows", "nick": "game.exe", "connected": False}
+        self.manager.start = self.manager.do_start  # Run the device handler synchronously.
+        self.manager.update_browser_device()
+
+    def test_default_native_and_failed_cloud_can_retry_or_switch_back(self):
+        with (patch.object(browser, "BrowserSession") as create, patch("cloud.launcher.alert_error") as alert,
+              patch("cloud.launcher.win32gui.ShowWindow") as show):
+            self.manager.do_start()
+            self.assertEqual(self.manager.config["preferred"], "pc")
+            self.assertIsInstance(self.manager.interaction, NativeInteraction)
+            create.assert_not_called()
+            session = create.return_value
+            session.start_browser.side_effect = OSError("Edge unavailable")
+            self.manager.set_preferred_device(imei="browser")
+            alert.assert_called_once_with("Edge unavailable")
+            session.close.assert_called_once_with()
+            self.assertIsNone(self.manager.interaction)
+            self.assertFalse(self.manager.get_preferred_device()["connected"])
+            session.start_browser.side_effect = None
+            self.manager.do_start()
+            self.assertIsInstance(self.manager.interaction, CloudInteraction)
+            self.manager.do_start()
+            show.assert_called_once()
+            self.executor.current_task = object()
+            self.manager.set_preferred_device(imei="pc")
+            self.assertEqual(self.manager.config["preferred"], "browser")
+            self.executor.current_task = None
+            self.manager.set_preferred_device(imei="pc")
+            self.assertIsInstance(self.manager.interaction, NativeInteraction)
+            self.assertIs(self.manager.capture_method, self.native_capture)
+            self.assertIsNone(mouse.window_input_handlers)
+            self.assertEqual(session.close.call_count, 2)
+
+    def test_switch_away_while_browser_is_opening(self):
+        self.manager.do_start()
+        with patch.object(browser, "BrowserSession") as create, patch("cloud.launcher.win32gui.ShowWindow") as show:
+            create.return_value.start_browser.side_effect = lambda: self.manager.config.update(preferred="pc")
+            self.manager.set_preferred_device(imei="browser")
+            show.assert_not_called()
+            create.return_value.close.assert_called_once_with()
+            self.assertIsInstance(self.manager.interaction, NativeInteraction)
+
+    def test_legacy_launcher_preselects_cloud_in_the_normal_app(self):
+        from main_cloud import main
+
+        with (tempfile.TemporaryDirectory() as tmp, patch("sys.argv", ["main_cloud.py", "--profile", tmp]),
+              patch("main_cloud.ctypes.windll.user32.SetProcessDpiAwarenessContext"),
+              patch("main_cloud.os.chdir"), patch("main.main") as open_app,
+              patch.object(browser, "BrowserSession") as create):
+            main()
+            open_app.assert_called_once_with(cloud_profile=Path(tmp).resolve())
+            create.assert_not_called()
+
+    def test_release_sync_includes_normal_entry_and_cloud_runtime(self):
+        root = Path(__file__).resolve().parents[1]
+        exported = (root / "deploy.txt").read_text(encoding="utf-8").splitlines()
+        for entry in ("main.py", "main_cloud.py", "cloud", "src", "i18n"):
+            self.assertIn(entry, exported)
+
+    def test_route_uses_cloud_hud_only_on_the_selected_backend(self):
+        task = object.__new__(RunRouteTask)
+        task._executor = self.manager
+        task.find_feature = Mock(return_value=None)
+        with patch("cloud.route.party_and_minimap_visible", return_value=True) as cloud_hud:
+            self.manager.interaction = NativeInteraction(None, None)
+            self.assertFalse(task._map_hud(None))
+            cloud_hud.assert_not_called()
+            self.manager.interaction = CloudInteraction(None, None)
+            self.assertTrue(task._map_hud(None))
+            cloud_hud.assert_called_once()
+
+    def test_manual_capture_discards_frame_when_cloud_loses_focus(self):
+        session = Mock(hwnd=101)
+        session.connected.return_value = True
+        capture = CloudCapture(session, None, session)
+        self.manager.capture_method = capture
+        with (patch("src.core.game_window.win32gui.GetForegroundWindow", side_effect=[22, 101, 22]),
+              patch("src.core.game_window.win32gui.IsIconic", side_effect=[True, False]),
+              patch("src.core.game_window.win32gui.ShowWindow") as show,
+              patch("src.core.game_window.win32gui.SetForegroundWindow") as focus,
+              patch.object(capture, "get_frame") as frame, self.assertRaises(ManualCaptureError)):
+            capture_manual_frame(self.manager)
+        show.assert_called_once_with(101, win32con.SW_RESTORE)
+        focus.assert_called_once_with(101)
+        frame.assert_called_once()
+
+    @unittest.skipUnless(os.environ.get("OK_AP_CLOUD_TEST") == "1", "requires Windows with Microsoft Edge")
+    def test_game_window_picker_opens_stream_and_switches_back_offline(self):
+        qt = QApplication.instance() or QApplication([])
+        parent = QWidget()
+        picker = ConnectionPopover(parent)
+        self.manager.do_start()
+        picker.refresh()
+        self.assertIn("官方云游戏", picker.window_combo.itemText(1))
+        guard = browser.GUARD.replace(browser.ORIGIN, FIXTURE_ORIGIN)
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(browser, "PROFILE", Path(tmp)),
+              patch.object(browser, "ORIGIN", FIXTURE_ORIGIN),
+              patch.object(browser, "GUARD", guard),
+              patch.object(browser, "BrowserSession", OfflineBrowser)):
+            try:
+                picker.window_combo.activated.emit(1)
+                capture = self.manager.capture_method
+                assert isinstance(capture, CloudCapture)
+                session = capture.session
+                self.assertTrue(win32gui.IsWindowVisible(session.hwnd))
+                self.assertFalse(win32gui.IsIconic(session.hwnd))
+                self.assertNotEqual(win32gui.GetForegroundWindow(), session.hwnd)
+                win32gui.ShowWindow(session.hwnd, win32con.SW_SHOWMINNOACTIVE)
+                self.manager.do_start()
+                self.assertTrue(win32gui.IsIconic(session.hwnd))
+                session._run(session.page.goto(FIXTURE_ORIGIN + "/cloudgame/play"))
+                deadline = time.monotonic() + 10
+                frame = None
+                while frame is None and time.monotonic() < deadline:
+                    frame = capture.get_frame()
+                    time.sleep(.05)
+                assert frame is not None
+                self.assertEqual(frame.shape, (1080, 1920, 3))
+                with patch.object(mouse, "user32") as system_input:
+                    interaction = self.manager.interaction
+                    assert isinstance(interaction, CloudInteraction)
+                    interaction.send_key("w")
+                    self.assertTrue(session.evaluate("events.some(e => e.kind === 'keyup' && e.code === 'KeyW')"))
+                    self.assertEqual(system_input.mock_calls, [])
+            finally:
+                picker.window_combo.activated.emit(0)
+                qt.processEvents()
+            self.assertIsInstance(self.manager.interaction, NativeInteraction)
+            self.assertFalse(session.connected())
+
+
+class NativeInteraction(BaseInteraction):
+    def __init__(self, capture, window):
+        super().__init__(capture)

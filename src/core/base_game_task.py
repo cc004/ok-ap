@@ -21,6 +21,7 @@ from src.image.button_detector import ButtonThresholds
 from src.image.frame_processes import make_hsv_isolator
 from src.image.hsv_config import HSVRange
 from src.image.stability import hamming_distance, perceptual_hash
+from src.interaction.cloud_game import CloudInteraction
 from src.interaction.screen_position import ScreenPosition
 
 # 剧情梗概页右侧「跳过剧情 / ストーリーをスキップ」完整按钮区域（1920x1080: 1083,770 -> 1513,826）。
@@ -422,10 +423,16 @@ class BaseGameTask(RuntimeMixin, UIMixin, MapMixin, FrameworkOverrideMixin, Base
 
     def get_game_hwnd(self) -> int:
         """Return the game hwnd resolved from the configured window features."""
+        executor = getattr(self, "executor", None)
+        device_manager = getattr(executor, "device_manager", None)
+        interaction = getattr(executor, "interaction", None)
+        if isinstance(interaction, CloudInteraction):
+            return interaction.background_route_hwnd or 0
+        if getattr(device_manager, "cloud_selected", False) is True:
+            return 0  # The selected browser is still opening or has disconnected.
         hwnd = find_game_hwnd(app_config.get("windows", {}))
         if hwnd:
             return hwnd
-        device_manager = getattr(getattr(self, "executor", None), "device_manager", None)
         hwnd_window = getattr(device_manager, "hwnd_window", None)
         return getattr(hwnd_window, "hwnd", 0)
 
