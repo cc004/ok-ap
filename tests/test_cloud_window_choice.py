@@ -156,23 +156,31 @@ class WindowChoiceTests(unittest.TestCase):
             self.assertTrue(task._map_hud(None))
             cloud_hud.assert_called_once()
 
-    def test_manual_capture_discards_frame_when_cloud_loses_focus(self):
+    def test_manual_capture_rejects_a_cloud_window_or_device_change(self):
         session = Mock(hwnd=101)
         session.connected.return_value = True
         capture = CloudCapture(session, None, session)
-        self.manager.capture_method = capture
-        with (
-            patch("src.core.game_window.win32gui.GetForegroundWindow", side_effect=[22, 101, 22]),
-            patch("src.core.game_window.win32gui.IsIconic", side_effect=[True, False]),
-            patch("src.core.game_window.win32gui.ShowWindow") as show,
-            patch("src.core.game_window.win32gui.SetForegroundWindow") as focus,
-            patch.object(capture, "get_frame") as frame,
-            self.assertRaises(ManualCaptureError),
-        ):
-            capture_manual_frame(self.manager)
-        show.assert_called_once_with(101, win32con.SW_RESTORE)
-        focus.assert_called_once_with(101)
-        frame.assert_called_once()
+        for change in ("window", "device", "disconnect"):
+            with self.subTest(change=change):
+                self.manager.capture_method = capture
+                session.hwnd = 101
+                session.connected.return_value = True
+
+                def change_target(**kwargs):
+                    if change == "window":
+                        session.hwnd = 102
+                    elif change == "device":
+                        self.manager.capture_method = self.native_capture
+                    else:
+                        session.connected.return_value = False
+                    return object()
+
+                with (
+                    patch.object(capture, "get_frame", side_effect=change_target) as frame,
+                    self.assertRaises(ManualCaptureError),
+                ):
+                    capture_manual_frame(self.manager)
+                frame.assert_called_once()
 
     @unittest.skipUnless(os.environ.get("OK_AP_CLOUD_TEST") == "1", "requires Windows with Microsoft Edge")
     def test_game_window_picker_opens_stream_and_switches_back_offline(self):
@@ -209,6 +217,9 @@ class WindowChoiceTests(unittest.TestCase):
                     time.sleep(0.05)
                 assert frame is not None
                 self.assertEqual(frame.shape, (1080, 1920, 3))
+                self.assertEqual(capture_manual_frame(self.manager).shape, frame.shape)
+                self.assertTrue(win32gui.IsIconic(session.hwnd))
+                self.assertNotEqual(win32gui.GetForegroundWindow(), session.hwnd)
                 with patch.object(mouse, "user32") as system_input:
                     interaction = self.manager.interaction
                     assert isinstance(interaction, CloudInteraction)

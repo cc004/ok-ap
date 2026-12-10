@@ -177,7 +177,7 @@ class PatrolTest(unittest.TestCase):
                 task.run()
             run.assert_called_once_with(self.plan.directory)
 
-    def test_manual_capture_requires_focus_and_matches_the_selected_map(self):
+    def test_manual_capture_uses_fresh_frames_and_matches_the_selected_map(self):
         frame = np.zeros((1080, 1920, 3), np.uint8)
         frame[298:782, 548:1372] = cv2.imread(str(FIXTURES / "map/village.webp"))
         task = object.__new__(RunPatrolTask)
@@ -190,7 +190,7 @@ class PatrolTest(unittest.TestCase):
             self.assertLess(math.dist(point.xz, self.plan.origin), 1)
             with self.assertRaises(ValueError):
                 task.capture_point(100000)
-            capture.side_effect = ManualCaptureError("focus")
+            capture.side_effect = ManualCaptureError("window changed")
             with self.assertRaises(ManualCaptureError):
                 task.capture_point(200000)
             self.assertFalse(task._capturing)
@@ -219,7 +219,10 @@ class PatrolTest(unittest.TestCase):
         frame[35:211, 56:233] = cv2.imread(str(FIXTURES / "map/forest_node_minimap.png"))
         badge = hunt_view(cv2.imread(str(FIXTURES / "kibo/shiny_field.jpg")))[268:325, 315:377]
         frame[56:122, 149:215] = cv2.resize(badge, (66, 66))
-        scheduler = PatrolScheduler(Mock(), plan)
+        task = Mock(tr=str)
+        task.active_time.return_value = 1.0
+        scheduler = PatrolScheduler(task, plan)
+        scheduler._started = 0.0
         scheduler.locator = MinimapLocator(plan.area, plan.origin)
         here = scheduler.locator.locate(frame)
         self.assertIsNotNone(here)
@@ -227,6 +230,16 @@ class PatrolTest(unittest.TestCase):
         self.assertEqual(source, "minimap")
         self.assertGreater(math.dist(position, here), 5)
         self.assertLess(math.dist(position, here), 60)
+
+        scheduler.observe(frame, here)
+        task.active_time.return_value = 2.0
+        scheduler.observe(frame, here)
+        task.screenshot.assert_called_once()
+        self.assertEqual(task.screenshot.call_args.args, ("shiny/patrol",))
+        annotated = task.screenshot.call_args.kwargs["frame"]
+        self.assertEqual(annotated.shape, frame.shape)
+        self.assertTrue(np.any(np.any(annotated != frame, axis=2) & np.all(annotated == (60, 255, 60), axis=2)))
+        self.assertIsNone(scheduler._shiny_evidence)
 
     def test_editor_click_pan_zoom_reorder_height_and_reload(self):
         app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])

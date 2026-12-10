@@ -7,12 +7,18 @@ from ok import ConfigOption, og
 from ok.device.interaction import BaseInteraction
 from ok.feature.Box import Box
 
+from src.core.inference import INFERENCE_OPTIONS
 from src.interaction.child_session import (
     BASE_WINDOWS_LAUNCH_ARGUMENTS,
     child_session_launch_arguments,
     device_uses_child_session,
 )
 from src.interaction.game_interaction import GameInteraction
+from src.patches.inference_patch import install_inference_patch
+from src.patches.window_capture_patch import install_window_capture_patch
+
+install_inference_patch()  # Global settings load and OCR warms up before my_app installs the remaining patches.
+install_window_capture_patch()
 
 version = "dev"
 
@@ -54,7 +60,6 @@ class WindowsConfig(TypedDict):
     capture_method: list[str]
     check_hdr: bool
     force_no_hdr: NotRequired[bool]
-    require_bg: bool
 
 
 class ChildSessionConfig(TypedDict):
@@ -147,6 +152,7 @@ config: AppConfig = {
     "plugin": True,
     "debug": False,  # Optional, default: False
     "gui": {"type": "qt"},
+    "global_configs": [INFERENCE_OPTIONS],
     # The CLI supplies its own gui mapping and also reads this shared window size.
     "window_size": {"width": 1200, "height": 800, "min_width": 600, "min_height": 450},
     "config_folder": "configs",  # 最好不要修改
@@ -174,12 +180,9 @@ config: AppConfig = {
         "hwnd_class": "UnityWndClass",  # 增加重名检查准确度
         # GUI 需要可迭代配置；设备管理器需要类对象，使用包装器同时满足两者。
         "interaction": [GameInteraction],
-        # 部分游戏支持 PostMessage:可后台点击, 极少游戏支持 ForegroundPostMessage:前台使用PostMessage Pynput/PyDirect:仅支持前台使用
-        "capture_method": ["WGC", "ForegroundBitBlt", "BitBlt", "BitBlt_RenderFull"],
-        # Windows版本支持的话, 优先使用WGC, 否则使用ForegroundBitBlt/BitBlt. 支持的capture有 BitBlt, WGC, ForegroundBitBlt, BitBlt_RenderFull, DXGI
+        "capture_method": ["WGC", "BitBlt_RenderFull"],
         "check_hdr": False,  # 当用户开启AutoHDR时候提示用户, 但不禁止使用
         "force_no_hdr": False,  # True=当用户开启AutoHDR时候禁止使用
-        "require_bg": True,  # 要求使用后台截图
     },
     "child_session": {
         "resolution": (1920, 1080),
@@ -207,6 +210,8 @@ config: AppConfig = {
         ["src.tasks.onetime.commission_daily_task", "CommissionDailyTask"],
         ["src.tasks.onetime.claim_daily_task", "ClaimDailyTask"],
         ["src.tasks.onetime.home_order_task", "HomeOrderTask"],
+        ["src.tasks.onetime.home_mill_task", "HomeMillTask"],
+        ["src.tasks.onetime.seed_shop_task", "SeedShopTask"],
         ["src.tasks.onetime.run_route_task", "RunRouteTask"],
         ["src.tasks.onetime.run_patrol_task", "RunPatrolTask"],
         ["src.tasks.test.test_screenshot_task", "TestScreenshotTask"],

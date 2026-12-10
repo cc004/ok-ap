@@ -5,7 +5,6 @@ from contextlib import contextmanager
 import numpy as np
 import psutil
 import pywintypes
-import win32con
 import win32gui
 import win32process
 from ok.device.capture import CAPTURE_BUSY_WAIT
@@ -13,133 +12,98 @@ from ok.task.exceptions import CaptureException
 
 from src.interaction.child_session import child_session_window_id, is_child_session_window
 from src.interaction.cloud_game import CloudCapture
-from src.interaction.mouse import active_and_send_mouse_delta
 
 
 class ManualCaptureError(RuntimeError):
-    """本次截图未取得可用的前台游戏画面。"""
+    """本次截图未取得当前游戏窗口的可用画面。"""
 
 
-def _is_capture_window_foreground(window) -> bool:
-    if window is None:
-        return False
-    if is_child_session_window(window):
-        info_fn = getattr(window, "info", None)
-        info = info_fn() if callable(info_fn) else {}
-        iconic = isinstance(info, dict) and bool(info.get("iconic"))
-        return bool(window.exists and window.is_foreground() and not iconic)
+def local_capture_hwnd(window) -> int:
+    """仅检查本机捕获目标。最小化时不恢复窗口，也不使用可能停留的旧帧。"""
+    hwnd = getattr(window, "hwnd", 0)
     try:
-        hwnd = win32gui.GetForegroundWindow()
-        return bool(hwnd and hwnd in (window.hwnd, window.top_hwnd) and not win32gui.IsIconic(hwnd))
+        if hwnd and win32gui.IsWindow(hwnd) and not win32gui.IsIconic(getattr(window, "top_hwnd", 0) or hwnd):
+            return hwnd
     except pywintypes.error:
-        return False
+        pass
+    return 0
 
 
-def _focus_capture_window(window, device) -> bool:
-    if window is None:
-        return False
-    if is_child_session_window(window):
-        window.do_update_window_size()
-        if not window.exists:
-            return False
-        if _is_capture_window_foreground(window):
-            return True
-        if not window.bring_to_front():
-            return False
-        for _ in range(5):
-            window.do_update_window_size()
-            if _is_capture_window_foreground(window):
-                return True
-            time.sleep(0.02)
-        return _is_capture_window_foreground(window)
-    if _is_capture_window_foreground(window):
-        return True
-    window.bring_to_front()
-    if not _is_capture_window_foreground(window):
-        hwnd = window.top_hwnd or window.hwnd
-        if not hwnd or not win32gui.IsWindow(hwnd):
-            # 最小化时框架可能暂时没有客户区。按进程和窗口类重新核对已选 HWND。
-            settings = {
-                "exe": window.exe_names or device.config.get("selected_exe") or (),
-                "hwnd_class": window.hwnd_class or (),
-            }
-            hwnd = find_game_hwnd(settings, timeout=0, preferred_hwnd=device.config.get("selected_hwnd"))
-        if hwnd:
-            active_and_send_mouse_delta(hwnd, only_activate=True)
+def _child_in_front(window) -> bool:
+    info = window.info()
+    return bool(window.exists and window.is_foreground() and not info.get("iconic"))
+
+
+def _focus_child_window(window) -> bool:
     window.do_update_window_size()
-    # Windows 切换焦点时 GetForegroundWindow 可能短暂返回 0。
-    for _ in range(10):
-        if _is_capture_window_foreground(window):
+    if not window.exists:
+        return False
+    if _child_in_front(window):
+        return True
+    if not window.bring_to_front():
+        return False
+    for _ in range(5):
+        window.do_update_window_size()
+        if _child_in_front(window):
             return True
         time.sleep(0.02)
-    return _is_capture_window_foreground(window)
+    return _child_in_front(window)
 
 
 @contextmanager
-def foreground_capture_window(device, method):
-    """在当前游戏窗口置前后允许取帧，返回结果前再次核对捕获目标与焦点。"""
-    if method is None:
-        raise ManualCaptureError("请先连接游戏窗口，再截图。")
+def capture_window(device, method):
+    """取帧前后核对连接和窗口。只有子会话需要激活并复核远端焦点。"""
     if isinstance(method, CloudCapture):
-        hwnd = method.hwnd_window.hwnd
+        window = method.hwnd_window
+        hwnd = window.hwnd
 
-        def focused():
+        def same_stream_window():
             return (
                 device.capture_method is method
+                and method.hwnd_window is window
+                and window.hwnd == hwnd
                 and method.connected()
-                and method.hwnd_window.hwnd == hwnd
-                and win32gui.GetForegroundWindow() == hwnd
-                and not win32gui.IsIconic(hwnd)
             )
 
-        try:
-            if device.capture_method is method and method.connected() and not focused():
-                if win32gui.IsIconic(hwnd):
-                    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-                win32gui.SetForegroundWindow(hwnd)
-            if not focused():
-                raise ManualCaptureError("无法将游戏窗口置于前台，已取消截图。")
-            yield method
-            if not focused():
-                raise ManualCaptureError("截图时游戏窗口已失去焦点，请重试。")
-        except pywintypes.error as exc:
-            raise ManualCaptureError("无法确认云游戏窗口的焦点。") from exc
-        return
-    window = getattr(device, "hwnd_window", None)
-    try:
-        focused = device.capture_method is method and _focus_capture_window(window, device)
-    except (OSError, pywintypes.error):
-        focused = False
-    if not focused or device.capture_method is not method or device.hwnd_window is not window:
-        raise ManualCaptureError("无法将游戏窗口置于前台，已取消截图。")
-    if is_child_session_window(window):
-        remote_hwnd = child_session_window_id(window)
-        if not remote_hwnd:
-            raise ManualCaptureError("无法将游戏窗口置于前台，已取消截图。")
+        if not hwnd or not same_stream_window():
+            raise ManualCaptureError("请先连接云游戏窗口。")
         yield method
-        window.do_update_window_size()
-        if (
-            device.capture_method is not method
-            or device.hwnd_window is not window
-            or child_session_window_id(window) != remote_hwnd
-            or not _is_capture_window_foreground(window)
-        ):
-            raise ManualCaptureError("截图时游戏窗口已失去焦点，请重试。")
+        if not same_stream_window():
+            raise ManualCaptureError("截图时云游戏连接已断开。")
         return
-    hwnd = window.hwnd
+
+    window = getattr(device, "hwnd_window", None)
+    if method is None or window is None or device.capture_method is not method:
+        raise ManualCaptureError("请先连接游戏窗口，再截图。")
+
+    def still_connected():
+        return device.capture_method is method and device.hwnd_window is window and method.hwnd_window is window
+
+    child = is_child_session_window(window)
+    if child:
+        try:
+            focused = _focus_child_window(window)
+        except (OSError, pywintypes.error):
+            focused = False
+        if not focused:
+            raise ManualCaptureError("无法将游戏窗口置于前台，已取消截图。")
+
+    window_id = child_session_window_id if child else local_capture_hwnd
+    hwnd = window_id(window)
+    if not hwnd or not still_connected():
+        raise ManualCaptureError("未能获取游戏画面，请重试。")
     yield method
-    if (
-        device.capture_method is not method
-        or device.hwnd_window is not window
-        or window.hwnd != hwnd
-        or not _is_capture_window_foreground(window)
-    ):
-        raise ManualCaptureError("截图时游戏窗口已失去焦点，请重试。")
+    if child:
+        window.do_update_window_size()
+        if not _child_in_front(window):
+            raise ManualCaptureError("截图时游戏窗口已失去焦点，请重试。")
+    if not still_connected() or window_id(window) != hwnd:
+        raise ManualCaptureError("未能获取游戏画面，请重试。")
 
 
 def capture_manual_frame(device):
-    """手动截图先置前当前设备的游戏窗口，取回新帧时再次核对窗口和焦点。"""
-    with foreground_capture_window(device, getattr(device, "capture_method", None)) as method:
+    """从当前连接请求新帧，不使用执行器缓存。"""
+    with capture_window(device, getattr(device, "capture_method", None)) as method:
         try:
             frame = method.get_frame(busy_wait=CAPTURE_BUSY_WAIT)
         except CaptureException as exc:
