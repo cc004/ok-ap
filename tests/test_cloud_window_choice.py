@@ -204,6 +204,9 @@ class WindowChoiceTests(unittest.TestCase):
                 capture = self.manager.capture_method
                 assert isinstance(capture, CloudCapture)
                 session = capture.session
+                assert session.inputs is not None
+                launch = session._run(session.inputs.cdp.send("Browser.getBrowserCommandLine"))
+                self.assertIn("--enable-automation", launch["arguments"])
                 self.assertTrue(win32gui.IsWindowVisible(session.hwnd))
                 self.assertFalse(win32gui.IsIconic(session.hwnd))
                 self.assertNotEqual(win32gui.GetForegroundWindow(), session.hwnd)

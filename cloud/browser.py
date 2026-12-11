@@ -199,7 +199,9 @@ class BrowserSession(BrowserCaptureMethod):
             args=[
                 "--remote-debugging-pipe",
                 f"--user-data-dir={self.profile}",
-                # Edge can relaunch under Windows compatibility settings and lose Playwright's pipe.
+                # Keep Playwright's pipe attached when ok-ap runs as administrator
+                # or Windows applies a compatibility layer.
+                "--enable-automation",
                 "--edge-skip-compat-layer-relaunch",
                 "--no-startup-window",
                 "--no-first-run",
