@@ -199,6 +199,8 @@ class BrowserSession(BrowserCaptureMethod):
             args=[
                 "--remote-debugging-pipe",
                 f"--user-data-dir={self.profile}",
+                # Edge can relaunch under Windows compatibility settings and lose Playwright's pipe.
+                "--edge-skip-compat-layer-relaunch",
                 "--no-startup-window",
                 "--no-first-run",
                 "--no-default-browser-check",
