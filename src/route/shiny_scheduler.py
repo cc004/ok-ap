@@ -6,6 +6,7 @@ from src.core.base_mixin.map_mixin import MapLockedError, WaypointLockedError
 from src.image.combat_hud import BOSS_BAR_WIDTH, battle_visible, boss_health_width
 from src.image.kibo_hunt import ShinyConfirmation, draw_shiny_badges, has_kibo_target_lock
 from src.image.route_navigation import minimap_heading
+from src.image.shiny_minimap import MinimapSupplement
 from src.route.base_scheduler import RoutePause
 from src.route.default_scheduler import DefaultScheduler, PointResult
 from src.route.navigation import RouteNavigationError, party_and_minimap_visible
@@ -56,11 +57,13 @@ class ShinyRouteCombat(Combat):
 class ShinyScheduler(DefaultScheduler):
     inspection_interval = 0.18
     max_start_attempts = 3
+    use_minimap_supplement = False
 
     def __init__(self, task, route):
         super().__init__(task, route)
         self.combat = ShinyRouteCombat(task)
         self._shiny_confirmation = ShinyConfirmation()
+        self._minimap_supplement = MinimapSupplement() if self.use_minimap_supplement else None
         self._start_attempts = 0
 
     def go_to_start(self, subroute: int = 0):
@@ -97,7 +100,10 @@ class ShinyScheduler(DefaultScheduler):
             self.task.next_frame()
 
     def on_frame(self, frame):
-        if badges := self._shiny_confirmation.scan(frame, self.task.executor.method):
+        badges = self._shiny_confirmation.scan(frame, self.task.executor.method)
+        if not badges and self._minimap_supplement is not None:
+            badges = self._minimap_supplement.badges(frame)
+        if badges:
             # Apply UID masking before notification providers receive the screenshot.
             annotated = app_config["screenshot_processor"](draw_shiny_badges(frame, badges))
             raise RoutePause(
