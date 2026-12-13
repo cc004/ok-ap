@@ -7,6 +7,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from src.image.shiny_views import MAP_BADGE_HALF_SIZE, MAP_CENTRE, MAP_SIZE
+
 _DATA = Path(__file__).resolve().parents[2] / "assets/data"
 _OPPONENT = np.array([[1, -1, 0], [1, 0, -1], [0.5, 0, 0]], dtype=np.float32)
 _PURPLE = np.array([[108, 18, 155], [150, 174, 255]], np.uint8)
@@ -15,6 +17,8 @@ _PINK = np.array([[143, 30, 175], [175, 150, 255]], np.uint8)
 _JITTER = np.ones((3, 3), np.uint8)
 _WINDOW = np.ones((7, 7), np.uint8)
 _NEARBY = np.ones((11, 11), np.uint8)
+_MAP_RADIUS = 94
+_MAX_CENTRE_RADIUS = _MAP_RADIUS - 18  # Reserve the rounded half-diagonal of a 25 x 27 badge.
 
 
 def opponent(image):
@@ -220,12 +224,19 @@ def _classify(image, peaks, minimap, *, mining):
     return independent, primary, recovery
 
 
+def _inside_minimap(x: int, y: int) -> bool:
+    # Match the pixel centres and full box emitted by ShinyDetector.boxes.
+    dx, dy = abs(x + 0.5 - MAP_CENTRE[0]), abs(y + 0.5 - MAP_CENTRE[1])
+    half_w, half_h = MAP_BADGE_HALF_SIZE
+    return dx**2 + dy**2 <= _MAX_CENTRE_RADIUS**2 and (dx + half_w) ** 2 + (dy + half_h) ** 2 <= _MAP_RADIUS**2
+
+
 def _player_occlusion(image):
     # The player arrow can hide most of the head, but the gold base and
     # downward chevron below it remain in a fixed relationship on the HUD.
-    if image.shape[:2] != (256, 256):
+    if image.shape[:2] != (MAP_SIZE, MAP_SIZE):
         return
-    x, y = 128 - 37, 123 - 37
+    x, y = MAP_CENTRE[0] - 37, MAP_CENTRE[1] - 37
     patch = image[y : y + 75, x : x + 75]
     foot = _verifier()[2][20:34, 4:19]
     response = cv2.matchTemplate(high_pass(patch), foot, cv2.TM_CCOEFF_NORMED)
@@ -312,6 +323,10 @@ def chip_at(image, peak: Candidate):
 def candidates(image, minimap, *, mining=False) -> tuple[list[Candidate], list[Candidate]]:
     """Return distinct primary centres and less certain alternatives for occluded badges."""
     peaks = list(colour_peaks(image, minimap, cutoff=0.40))
+    bounded = minimap and not mining and image.shape[:2] == (MAP_SIZE, MAP_SIZE)
+    if bounded:
+        # Filter after finding local maxima so an outside peak cannot shift onto the rim.
+        peaks = [p for p in peaks if _inside_minimap(p[0], p[1])]
     primary = []
     if peaks:
         direct, keep, recovery = _classify(image, peaks, minimap, mining=mining)
@@ -325,7 +340,13 @@ def candidates(image, minimap, *, mining=False) -> tuple[list[Candidate], list[C
             if peak.independent and not peak.partial and peak.similarity < 0.92:
                 score, dx, dy = _large_alignment(chip_at(image, peak), True)
                 if score >= max(0.90, peak.similarity + 0.08):
-                    primary[0] = Candidate(peak.x + dx, peak.y + dy, peak.similarity, True)
+                    x, y = peak.x + dx, peak.y + dy
+                    if bounded and not _inside_minimap(x, y):
+                        primary.clear()
+                        # Do not send the same badge's uncorrected centre for review.
+                        recovery[keep] = False
+                    else:
+                        primary[0] = Candidate(x, y, peak.similarity, True)
     else:
         for anchor in tuple(primary):
             if anchor.independent:

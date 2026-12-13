@@ -8,6 +8,8 @@ import cv2
 import numpy as np
 
 MAP_SIZE = 256
+MAP_CENTRE = (128, 123)
+MAP_BADGE_HALF_SIZE = (12.5, 13.5)
 FIELD_SIZE = 960
 PAD_COLOR = 114
 

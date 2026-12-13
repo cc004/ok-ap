@@ -15,7 +15,7 @@ from src.image.kibo_hunt import (
     special_kibo_badges,
     special_kibo_markers,
 )
-from src.image.shiny_appearance import Candidate, separate
+from src.image.shiny_appearance import Candidate, candidates, separate
 from src.image.shiny_detector import MINIMAP_CONFIDENCE, REVIEW_LOGIT, REVIEW_MODEL, ShinyDetector, shiny_detector
 from src.image.shiny_views import PAD_COLOR, ShinyLayout
 from src.yolo.loader import YoloModelLoader
@@ -32,6 +32,17 @@ def insert(frame, name, x, y, scale=1):
         patch = cv2.resize(patch, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
     h, w = patch.shape[:2]
     frame[y : y + h, x : x + w] = patch
+
+
+def minimap_with_badges(*centres):
+    with np.load(Path(__file__).resolve().parents[1] / "assets/data/shiny_profiles.npz") as profiles:
+        icon = profiles["minimap"]
+    h, w = icon.shape[:2]
+    view = np.full((256, 256, 3), (190, 160, 165), np.uint8)
+    for x, y in centres:
+        left, top = x - w // 2, y - h // 2
+        view[top : top + h, left : left + w] = icon
+    return view
 
 
 class TestShinyConfirmation(unittest.TestCase):
@@ -144,6 +155,31 @@ class TestShinyDetector(unittest.TestCase):
         insert(frame, "shiny_near_hud", 0, 0)
         (marker,) = special_kibo_markers(frame)
         self.assertLessEqual(math.dist(marker, (51, 86)), 4)
+
+    def test_minimap_requires_both_centre_and_corners_inside_the_rim(self):
+        for x, y, expected in (
+            (97, 229, False),  # Background below the map in a 1080p false alarm.
+            (203, 122, True),
+            (204, 122, False),  # Centre outside, corners still inside.
+            (180, 175, True),
+            (181, 176, False),  # Centre inside, bottom-right corner outside.
+            (74, 69, False),  # Same on the opposite side.
+        ):
+            with self.subTest(x=x, y=y):
+                view = minimap_with_badges((x, y))
+                self.assertEqual(bool(shiny_detector().boxes(view, True)), expected)
+                self.assertTrue(candidates(view, True, mining=True)[0])
+
+    def test_outside_peak_cannot_hide_a_weak_map_badge_or_return_after_alignment(self):
+        # The second strong peak only crosses the boundary after alignment.
+        for x, y in ((97, 229), (203, 122)):
+            view = minimap_with_badges((x, y), (110, 90))
+            with (
+                self.subTest(x=x, y=y),
+                patch("src.image.shiny_appearance.colour_peaks", return_value=[(x, y, 0.8), (110, 90, 0.42)]),
+                patch("src.image.shiny_appearance._large_alignment", return_value=(0.95, 2, 0)),
+            ):
+                self.assertEqual(candidates(view, True), ([], [Candidate(110, 90, 0.42, False)]))
 
     def test_minimap_clear_badge_beside_player_arrow(self):
         frame = cv2.imread(str(FIXTURES / "shiny_flight.png"))

@@ -13,7 +13,7 @@ import numpy as np
 from ok import Box, Logger
 
 from src.image.shiny_appearance import Candidate, candidates, chip_at
-from src.image.shiny_views import ShinyLayout
+from src.image.shiny_views import MAP_BADGE_HALF_SIZE, ShinyLayout
 
 MINIMAP_CONFIDENCE = 0.08
 FIELD_CONFIDENCE = 0.15
@@ -144,7 +144,7 @@ class ShinyDetector:
                 return []
             centres = self._centres(image, minimap)
         height, width = image.shape[:2]
-        w, h = (12.5, 13.5) if minimap else (9.5, 10.5)
+        w, h = MAP_BADGE_HALF_SIZE if minimap else (9.5, 10.5)
         boxes = []
         for peak, score in centres:
             x, y = peak.x + 0.5, peak.y + 0.5
