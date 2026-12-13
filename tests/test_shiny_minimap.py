@@ -56,6 +56,25 @@ class TestMinimapSupplement(unittest.TestCase):
                 frame[:h, x : x + w] = view
                 self.assertEqual(extra.badges(frame), ())
 
+    def test_rim_candidate_cannot_suppress_badge_at_center_limit(self):
+        extra = MinimapSupplement()
+        frame = np.zeros((540, 960, 3), np.uint8)
+        # Both boxes fit inside the disk. Their centers are 79 and 76 px from (128, 123).
+        rows = np.array([[195, 110, 219, 136, 0.95, 0], [192, 110, 216, 136, 0.65, 0]], np.float32)
+        with patch.object(extra, "_predict", return_value=rows):
+            (badge,) = extra.badges(frame)
+        self.assertAlmostEqual(badge.confidence, 0.65)
+
+    def test_whole_box_must_fit_in_map_in_every_quadrant(self):
+        extra = MinimapSupplement()
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1)):
+            # A center at (±52, ±52) is within 76 px, but the far corner is beyond 94 px.
+            x, y = 128 + sx * 52, 123 + sy * 52
+            rows = np.array([[x - 16, y - 16, x + 16, y + 16, 0.95, 0]], np.float32)
+            with self.subTest(sx=sx, sy=sy), patch.object(extra, "_predict", return_value=rows):
+                self.assertEqual(extra.badges(frame), ())
+
     def test_model_failure_is_local_and_logged_once(self):
         extra = MinimapSupplement()
         frame = np.zeros((540, 960, 3), np.uint8)

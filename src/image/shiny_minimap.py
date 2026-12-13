@@ -11,6 +11,9 @@ from src.image.shiny_views import MAP_SIZE, ShinyLayout
 
 MODEL = REVIEW_MODEL.with_name("minimap.onnx")
 MIN_SCORE = 0.60
+# Reserve the usual 25 x 27 badge's half-diagonal in the normalized 256 px view.
+MAP_RADIUS = 94
+MAX_CENTER_RADIUS = MAP_RADIUS - 18
 logger = Logger.get_logger(__name__)
 
 
@@ -28,17 +31,22 @@ def _badges(layout, image, rows):
     for x, y, right, bottom, score, _ in rows[rows[:, 4] >= MIN_SCORE].tolist():
         x, y = max(0, x), max(0, y)
         w, h = min(MAP_SIZE, right) - x, min(MAP_SIZE, bottom) - y
-        if w > 0 and h > 0:
-            boxes.append((x, y, w, h))
-            scores.append(score)
+        if w <= 0 or h <= 0:
+            continue
+        # Reject the rim before NMS so a background hit cannot hide a valid badge.
+        dx, dy = abs(x + w / 2 - 128), abs(y + h / 2 - 123)
+        if dx**2 + dy**2 > MAX_CENTER_RADIUS**2:
+            continue
+        # The farthest corner tests all four edges, including oversized predictions.
+        if (dx + w / 2) ** 2 + (dy + h / 2) ** 2 > MAP_RADIUS**2:
+            continue
+        boxes.append((x, y, w, h))
+        scores.append(score)
     if not boxes:
         return
     sx, sy, ox, oy = layout.to_reference(True)
     for i in np.asarray(cv2.dnn.NMSBoxes(boxes, scores, 0.0, 0.45)).reshape(-1):
         x, y, w, h = boxes[int(i)]
-        # Preserve badges straddling the rim of the circular map in the 256px view.
-        if max(x - 128, 128 - x - w, 0) ** 2 + max(y - 123, 123 - y - h, 0) ** 2 > 94**2:
-            continue
         score = scores[int(i)]
         if score < 0.80 and _overexposed(image, x, y, w, h):
             continue
