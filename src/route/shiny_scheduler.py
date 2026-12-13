@@ -1,6 +1,7 @@
 """Shiny hunting actions and continuous marker checks for recorded routes."""
 
 from src.combat import Combat, CombatTeamError
+from src.combat.team_manager import TeamManager
 from src.config import config as app_config
 from src.core.base_mixin.map_mixin import MapLockedError, WaypointLockedError
 from src.image.combat_hud import BOSS_BAR_WIDTH, battle_visible, boss_health_width
@@ -236,3 +237,32 @@ class ShinyScheduler(DefaultScheduler):
                     gain = measured
             heading = observed
         return engaged
+
+
+class TravelSwitchScheduler(ShinyScheduler):
+    """Opt in per shiny route to refresh special Kibo markers while travelling."""
+
+    switch_interval = 3.0
+
+    def __init__(self, task, route):
+        super().__init__(task, route)
+        self._travel_seconds = 0.0
+
+    def _can_switch(self):
+        return self.task.enabled and not self.task.paused and not self.combat.state.active
+
+    def on_travel(self, frame, seconds, keys, *, flying):
+        if self.switch_interval <= 0 or not self._can_switch():
+            return
+        self._travel_seconds += seconds
+        if self._travel_seconds < self.switch_interval or self._shiny_confirmation.has_field_candidate:
+            return
+        valid, active, count = TeamManager.team_state(frame)
+        if not valid or count < 2 or minimap_heading(frame) is None or self._target_visible(frame):
+            return
+        key = str((active + 1) % count + 1)
+        if keys.tap_while_moving(key, can_tap=self._can_switch):
+            self._travel_seconds = 0.0
+            self.task.logger.info(
+                f"Travel switch requested: {active + 1} -> {key} ({'flight' if flying else 'ground'})"
+            )

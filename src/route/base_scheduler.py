@@ -89,6 +89,9 @@ class BaseScheduler(ABC):
     def on_frame(self, frame):
         """Observe frames during recording, preview and execution."""
 
+    def on_travel(self, frame, seconds: float, keys, *, flying: bool):
+        """A moving fix during steady forward travel, after on_frame and before braking."""
+
     def before_input(self):
         """Optional check before a task click or key press."""
 

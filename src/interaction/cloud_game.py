@@ -91,6 +91,18 @@ class CloudInteraction(BaseInteraction):
         with self.lock:
             return self._press_key(key, until, keep_held=True, can_move=can_move)
 
+    def press_while_moving(self, key, until, *, can_move):
+        """Only allow a separate tap alongside a live, unmodified forward press."""
+        with self.lock:
+            if self.buttons or self._releasing_keys or self._targets.keys() != {"w"}:
+                return False
+            forward = self._targets["w"]
+            code = key_fields(forward)[1]
+            target = key_mapping.resolve(key)
+            if target == forward or self._modifiers(self.keys) or self.key_deadlines.get(code, 0) <= time.monotonic():
+                return False
+            return self._press_key(key, until, can_move=can_move, target=target)
+
     def _press_key(self, key, expires, *, keep_held=False, can_move=None, target=None):
         key = normalize_key(key)
         self._suspended.pop(key, None)

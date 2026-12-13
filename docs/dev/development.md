@@ -401,6 +401,9 @@ META = {"name": "到点等待", "scheduler": WaitScheduler}
 **取帧与输入。** 每次运行、新建、录制或预览都会创建独立调度器。新建时尚无路线，
 构造函数收到的 `route` 为 `None`。只有整条运行调用 `run()`。所有操作都可通过
 `on_frame(frame)` 检查画面，设置 `inspection_interval` 可在睡眠期间继续检查。
+`on_travel(frame, seconds, keys, *, flying)` 仅在运行路线且确认稳定前进时调用。
+它使用已由 `on_frame` 检查过的导航帧，`seconds` 是本次位移采样的时长。
+回调应尽快返回，以免影响转向和移动键续按。
 `before_input()` 在任务点击和按键前执行。`has_target_lock(frame)`
 用于步行偏航时的锁定判断。抛出 `RoutePause(提示, frame)` 可暂停并通知玩家。
 退出时任务清理调度器、取消控制和覆盖层状态。
@@ -471,43 +474,31 @@ META = {"name": "到点等待", "scheduler": WaitScheduler}
 其它游戏语言需要往 `assets/lang/map_ui.json` 补对应提示文字；
 补齐前用 `{"pattern": "(?!)"}` 占位，避免误匹配。
 
-飞行途中轮流按 1/2/3 属于路线策略，不放进通用任务。需要时复制下面这段到路线目录的
-`meta.py`（或同目录的 `my_scheduler.py`），再把 `META` 的 scheduler 换成它：
+##### 刷闪路线赶路切人
+
+如果想用切人尝试刷新特殊奇波图标的显示，可以在该路线的 `meta.py` 中选择
+`TravelSwitchScheduler`。它继承 `ShinyScheduler`，保留原有刷闪检测、到点搜索和战斗流程。
+已有自定义调度器时，可以把它的基类从 `ShinyScheduler` 换成 `TravelSwitchScheduler`。
+若原来已在 `on_frame` 里切人，请移除重复的切人动作。
 
 ```python
-from src.route.shiny_scheduler import ShinyScheduler
+from src.route.shiny_scheduler import TravelSwitchScheduler
 
-
-class ScanSwitchScheduler(ShinyScheduler):
-    switch_interval = 1.5
-
-    def __init__(self, task, route):
-        super().__init__(task, route)
-        self._slot = 0
-        self._next_switch = 0.0
-
-    def on_frame(self, frame):
-        super().on_frame(frame)  # 保留闪光奇波检测与暂停
-        if not self.task.running_route_key:
-            return  # 录制和回放不按键
-        now = self.task.active_time()
-        if now < self._next_switch:
-            return
-        self._next_switch = now + self.switch_interval
-        if self.task._riding(frame) is not True:
-            return
-        # OCR 期间玩家可能切走窗口，发送按键前再次确认。
-        if self.task.paused or not self.task._can_drive():
-            return
-        self._slot = (self._slot + 1) % 3
-        self.task.send_key(str(self._slot + 1), down_time=0.05)
-
-
-META = {"shiny": {"name": "刷闪·扫描切人", "scheduler": ScanSwitchScheduler}}
+META = {"shiny": {"name": "刷闪·赶路切人", "scheduler": TravelSwitchScheduler}}
 ```
 
-示例按 1.5 秒轮换，不判断刹车和到点距离；到点前频繁切人可能丢按键，
-需要时在 `on_frame` 里结合定位结果自行限频。
+默认累计约 3 秒稳定前进后，按画面中实际出战的槽位和队伍人数切到下一位。
+在子类中调整 `switch_interval`（秒），设为 0 可关闭。默认的 `ShinyScheduler` 不切人。
+切人只尝试刷新图标显示，不保证游戏会重置显示冷却或生成新的特殊奇波。
+
+- 步行和飞行共用计时。只计小地图确认位移、单独按住前进键、
+  距当前导航段终点至少 12 米的采样。
+  录制、预览、传送、升降、跳跃、刹车和到点动作不会触发切人。
+- 看不清队伍或小地图、仅有一名队员、锁定目标或正在战斗时不切人。
+  野外图标等待跨帧确认时也会延后切人，确认闪光时先暂停。恢复后只尝试一次。
+  切人键使用现有按键映射，不会主动将游戏窗口置前。
+
+##### 闪光图标识别
 
 刷闪和巡游通过 `src/image/kibo_hunt.py` 调用同一个闪光图标检测器。
 小地图取 1080p 等效的 256×256 原帧裁区，野外遮住同一裁区后按长边 960 等比检测。
@@ -1127,11 +1118,11 @@ hit = self.wait_expectation(TemplateDetector(FeatureList.main_ui), time_out=2.0)
    （`self.next_frame()`），循环体内无需手动写 `self.next_frame()`。
    若不需要帧（或动作内部自行取帧），传 `yield_frame=False`（产出 `None`）。
 3. **超时行为可控**：
-    - `raise_if_time_out=True`（默认）：循环超时未提前 `break`/`return` 时抛出
-      `TimeoutError('Loop time out.')`。
-    - `raise_if_time_out=False`：超时后正常退出循环，
-      可在循环后执行兜底逻辑或抛出业务异常（如 `WaitFailedException`）。
-    - `raise_if_time_out=ExceptionInstance` 或 `ExceptionClass`：超时直接抛出指定的自定义异常。
+   - `raise_if_time_out=True`（默认）：循环超时未提前 `break`/`return` 时抛出
+     `TimeoutError('Loop time out.')`。
+   - `raise_if_time_out=False`：超时后正常退出循环，
+     可在循环后执行兜底逻辑或抛出业务异常（如 `WaitFailedException`）。
+   - `raise_if_time_out=ExceptionInstance` 或 `ExceptionClass`：超时直接抛出指定的自定义异常。
 
 ### 标准用法模式
 

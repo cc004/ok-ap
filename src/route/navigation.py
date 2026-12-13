@@ -22,15 +22,18 @@ from src.image.combat_hud import battle_visible, on_foot_attack_visible
 from src.image.route_navigation import MinimapLocator, Scenery, encode_scene, minimap_heading, scene_image
 from src.image.team_portraits import read_team_hud
 from src.interaction.child_session import child_session_window_id, is_child_session_window
-from src.interaction.key_mapping import key_mapping
+from src.interaction.key_mapping import SIDE_VKS, key_mapping
 from src.route.store import POINT_RADIUS, Route, RoutePose
 
 if TYPE_CHECKING:
     from src.core.base_game_task import BaseGameTask
+    from src.route.base_scheduler import BaseScheduler
     from src.route.task import RecordingControl
 
     class _RouteNavigationBase(BaseGameTask):
         _control: RecordingControl | None
+        running_route_key: str | None
+        scheduler: BaseScheduler | None
 
         def _inspect_frame(self, frame: np.ndarray | None) -> None: ...
         def has_target_lock(self, frame: np.ndarray | None) -> bool: ...
@@ -120,6 +123,7 @@ class RouteKeys:
             self.until = time.monotonic() + min(0.65, max_hold)
             wanted = set(keys) if self.can_move() else set()
             _release_keys(self.interaction, self.held, self.held - wanted)
+            accepted_all = bool(wanted)
             for key in keys:
                 if key not in wanted:
                     continue
@@ -129,8 +133,38 @@ class RouteKeys:
                     accepted = self.interaction.send_key_down(key, activate=False)
                 else:
                     continue
-                if accepted is not False:
+                if accepted is False:
+                    # A previous hold may still need releasing after a refused renewal.
+                    accepted_all = False
+                else:
                     self.held.add(key)
+            return accepted_all
+
+    def tap_while_moving(self, key, *, can_tap):
+        """Tap a separate key without activating a window or dropping forward movement."""
+        forward = key_mapping.resolve("w")
+        if forward in SIDE_VKS or key_mapping.resolve(key) == forward:
+            return False
+
+        def permitted():
+            return self.held == {"w"} and time.monotonic() < self.until and can_tap() and self.can_move()
+
+        if not permitted():
+            return False
+        # Do not hold the movement lock while waiting for input or sleeping.
+        press = getattr(self.interaction, "press_while_moving", None)
+        if press is not None:
+            until = min(self.until, time.monotonic() + 0.16)
+            accepted = press(key, until, can_move=permitted)
+        else:
+            accepted = self.interaction.send_key_down(key, activate=False)
+        if accepted is False:
+            return False
+        try:
+            time.sleep(0.045)
+        finally:
+            _finish_releasing_keys(self.interaction, {key})
+        return True
 
     def _watch(self):
         # A paused task or a blocked capture cannot reach its next frame/finally.
@@ -786,8 +820,8 @@ class RouteNavigationMixin(_RouteNavigationBase):
                 after_transition = False
             displacement = math.dist(here, sample_position)
             moving_fix = False
-            if now - sampled_at >= 0.23:
-                elapsed = now - sampled_at
+            elapsed = now - sampled_at
+            if elapsed >= 0.23:
                 if displacement > 0.55:
                     course = _turn(here[0] - sample_position[0], here[1] - sample_position[1])
                     moving_fix = True
@@ -990,9 +1024,23 @@ class RouteNavigationMixin(_RouteNavigationBase):
                 continue
             if lift or now < jump_until:
                 wanted.append("ctrl" if lift < 0 else "space")
-            keys.set(*wanted)
+            moving = keys.set(*wanted)
             if not self._can_drive():
                 continue
+            # The switch animation can swallow key-up. Leave room to brake before
+            # landings and stops, and never combine a travel action with lift or Ctrl.
+            if (
+                moving
+                and moving_fix
+                and elapsed <= 0.65
+                and not braking
+                and not translating
+                and wanted == ["w"]
+                and remaining >= 12
+                and self.running_route_key
+                and self.scheduler is not None
+            ):
+                self.scheduler.on_travel(frame, elapsed, keys, flying=flight is not None)
             if dt >= 0.045 or pitch:
                 dx = 0
                 if heading is not None and not translating and not braking and "w" in wanted:
