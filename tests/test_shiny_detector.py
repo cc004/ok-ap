@@ -317,6 +317,17 @@ class TestShinyDetector(unittest.TestCase):
                 (candidate,) = review.call_args.args[1]
                 self.assertTrue(candidate.independent)
 
+    def test_field_lilacs_and_enemy_health_bar_fail_crop_review(self):
+        detector = ShinyDetector()
+        # Native 33x33 field crops include both a primary and fallback candidates.
+        for name in ("lilac_1", "lilac_2", "enemy_bar", "lilac_3", "lilac_4"):
+            with self.subTest(name=name):
+                view = cv2.imread(str(FIXTURES / f"shiny_field_{name}.png"))
+                assert view is not None
+                self.assertEqual(view.shape, (33, 33, 3))
+                self.assertEqual(detector.boxes(view, False), [])
+                self.assertFalse(detector._review_failed)
+
     def test_rejected_field_shape_does_not_hide_a_distant_recovery_badge(self):
         detector = ShinyDetector()
         view = np.zeros((540, 960, 3), np.uint8)

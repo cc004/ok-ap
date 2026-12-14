@@ -15,6 +15,30 @@ import numpy as np
 from src.image.shiny_views import ShinyLayout
 
 
+class TestReviewLimit(unittest.TestCase):
+    def test_limit_preserves_positive_scores_and_only_lowers_other_scores(self):
+        from src.image.shiny_detector import REVIEW_LOGIT
+        from tools.refine_shiny_review import fit_limit
+
+        weights, bias = np.array([1.0, 0.0]), 0.0
+        positive = np.array([[5.0, 0.0], [8.0, 0.0]])
+        negative = np.array([[5.0, 1.0], [7.0, 1.0]])
+        w, b = fit_limit(positive, negative, weights, bias)
+        rows = np.vstack((positive, negative, [1.0, -1.0]))
+        original = rows @ weights + bias
+        limited = np.minimum(original, rows @ w + b)
+        np.testing.assert_array_equal(limited[:2], original[:2])
+        self.assertTrue(np.all(limited[2:4] < REVIEW_LOGIT))
+        self.assertLessEqual(limited[-1], original[-1])
+
+    def test_conflicting_labels_block_export(self):
+        from tools.refine_shiny_review import fit_limit
+
+        identical = np.array([[6.0]])
+        with self.assertRaises(ValueError):
+            fit_limit(identical, identical, np.array([1.0]), 0.0)
+
+
 @unittest.skipUnless(find_spec("yaml"), "Reviewed dataset manifests require the dev or train group")
 class TestOriginalTraining(unittest.TestCase):
     def setUp(self):
