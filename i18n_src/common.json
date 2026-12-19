@@ -57,6 +57,12 @@
     "ja_JP": "共有",
     "ko_KR": "공유"
   },
+  "分钟": {
+    "zh_TW": "分鐘",
+    "en_US": "Minute",
+    "ja_JP": "分",
+    "ko_KR": "분"
+  },
   "删除": {
     "zh_TW": "刪除",
     "en_US": "Delete",
@@ -81,17 +87,35 @@
     "ja_JP": "有効",
     "ko_KR": "사용"
   },
+  "启用每日退出": {
+    "zh_TW": "啟用每日退出",
+    "en_US": "Exit daily at the selected time",
+    "ja_JP": "毎日指定時刻に終了する",
+    "ko_KR": "매일 지정한 시간에 종료"
+  },
   "失败": {
     "zh_TW": "失敗",
     "en_US": "Failed",
     "ja_JP": "失敗",
     "ko_KR": "실패"
   },
+  "定时退出": {
+    "zh_TW": "定時退出",
+    "en_US": "Scheduled exit",
+    "ja_JP": "時刻指定で終了",
+    "ko_KR": "예약 종료"
+  },
   "导入": {
     "zh_TW": "匯入",
     "en_US": "Import",
     "ja_JP": "インポート",
     "ko_KR": "가져오기"
+  },
+  "小时": {
+    "zh_TW": "小時",
+    "en_US": "Hour",
+    "ja_JP": "時",
+    "ko_KR": "시"
   },
   "已停止": {
     "zh_TW": "已停止",
@@ -116,6 +140,12 @@
     "en_US": "The game window lost focus during capture. Please try again.",
     "ja_JP": "撮影中にゲームウィンドウからフォーカスが外れました。もう一度お試しください。",
     "ko_KR": "캡처 도중 게임 창이 포커스를 잃었습니다. 다시 시도해 주세요."
+  },
+  "按系统时间停止所有任务并退出 ok-ap。直接关闭当前游戏进程或专用云游戏窗口，暂停时也生效。": {
+    "zh_TW": "依系統時間停止所有任務並退出 ok-ap。直接關閉目前的遊戲程序或專用雲端遊戲視窗，暫停時也會執行。",
+    "en_US": "At the selected local time, stop all tasks, close the current game process or dedicated cloud gaming window, and exit ok-ap. This also applies while paused.",
+    "ja_JP": "システムの指定時刻にすべてのタスクを停止し、現在のゲームプロセスまたはクラウドゲーム専用ウィンドウを閉じて ok-ap を終了します。一時停止中も実行します。",
+    "ko_KR": "시스템 시각을 기준으로 지정한 시간에 모든 작업을 중지하고 현재 게임 프로세스 또는 클라우드 게임 전용 창을 닫은 후 ok-ap를 종료합니다. 일시 정지 중에도 실행됩니다."
   },
   "排队中": {
     "zh_TW": "排隊中",

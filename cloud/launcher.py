@@ -11,8 +11,14 @@ from ok.core.notifications import alert_error
 from ok.device.capture_methods.browser import BrowserWindowAdapter
 from ok.device.DeviceManager import DeviceManager
 from ok.util.file import get_relative_path, read_json_file
+from ok.util.logger import get_std_logger
+from ok.util.process import start_exit_watchdog
 
+from src.core.daily_exit import daily_exit_options, terminate_local_game, wait_for_daily_exit
+from src.interaction.child_session import is_child_session_window
 from src.interaction.cloud_game import CloudCapture, CloudInteraction
+
+logger = get_std_logger(__name__)
 
 # ok-script creates its named EventSignal attributes when the event bus starts.
 _devices_updated = communicate.adb_devices  # ty: ignore[missing-attribute]
@@ -92,6 +98,26 @@ class WindowChoiceApp(OK):
         self.cloud_profile = cloud_profile
         self.cloud_browser = cloud_browser
         super().__init__(config)
+
+    def start(self):
+        threading.Thread(target=self._watch_daily_exit, name="DailyExit", daemon=True).start()
+        super().start()
+
+    def _watch_daily_exit(self):
+        settings = self.global_config.get_config(daily_exit_options)
+        if not wait_for_daily_exit(settings, self.exit_event) or self.exit_event.is_set():
+            return
+        # Keep the framework's bounded shutdown even if a device is stuck opening.
+        start_exit_watchdog(grace_period=15)
+        logger.info("Scheduled exit: stopping tasks and closing the selected game")
+        self.exit_event.set()
+        try:
+            if isinstance(self.device_manager, WindowDevices):
+                self.device_manager.close_scheduled_game()
+        except Exception:
+            logger.exception("Could not close the game at the scheduled time")
+        finally:
+            self.quit()
 
     def get_onetime_task(self, task):
         if isinstance(task, str) and task.rsplit(".", 1)[-1] in {
@@ -294,6 +320,13 @@ class WindowDevices(DeviceManager):
                 self._disconnect_cloud()
             else:
                 super().stop_hwnd()
+
+    def close_scheduled_game(self):
+        with self._switch:
+            if self._session is not None or self.cloud_selected or is_child_session_window(self.hwnd_window):
+                self.stop_hwnd()
+            elif self.windows_capture_config:
+                terminate_local_game(self.hwnd_window, self.windows_capture_config["exe"])
 
     def close(self):
         with self._switch:

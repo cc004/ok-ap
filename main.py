@@ -10,6 +10,7 @@ from ok.util.GlobalConfig import (
 
 from cloud.launcher import CLOUD_CONFIG_FOLDER, WindowChoiceApp, cloud_options
 from src.config import config
+from src.core.daily_exit import daily_exit_options
 from src.core.i18n import ensure_mo_compiled
 
 
@@ -23,7 +24,7 @@ def main(*, debug=False, cloud_profile=None, cloud_browser=None):
         ["cloud.window_route", name] if name == "SuperQueueTask" else [module, name]
         for module, name in config["onetime_tasks"]
     ]
-    launch_config["global_configs"] = [*launch_config.get("global_configs", ()), cloud_options]
+    launch_config["global_configs"] = [*launch_config.get("global_configs", ()), cloud_options, daily_exit_options]
     if cloud_profile is not None:
         launch_config["config_folder"] = CLOUD_CONFIG_FOLDER
         launch_config.pop("child_session", None)
