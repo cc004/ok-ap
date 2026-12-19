@@ -9,7 +9,6 @@ from types import SimpleNamespace
 from unittest.mock import ANY, Mock, call, patch
 
 import cv2
-import polib
 from ok import og
 from ok.core.start_controller import StartController
 from ok.ui.qt.kit.buttons import Button
@@ -22,6 +21,7 @@ from PySide6.QtGui import QFocusEvent, QKeyEvent, QPixmap
 from PySide6.QtWidgets import QApplication, QLineEdit, QListView, QMenu
 
 from src.config import config
+from src.core.i18n import ensure_mo_compiled, load_catalogs, mo_path_for, read_mo
 from src.data.home_forging import (
     EQUIPMENT_OPTION_GROUPS,
     EQUIPMENT_OPTION_LABELS,
@@ -44,7 +44,16 @@ from src.data.home_orders import (
     TERMINAL_RECIPES,
     output_ids,
 )
-from src.gui.home_item_grid import KEY, SearchableChoiceBox, icon_path, icon_store, item_icon, matches_item
+from src.gui.home_item_grid import (
+    KEY,
+    SearchableChoiceBox,
+    backpack_item_name,
+    format_graded_name,
+    icon_path,
+    icon_store,
+    item_icon,
+    matches_item,
+)
 from src.gui.home_terminal_tab import HomeTerminalTab
 from src.home.forge import ForgeRunner, ForgeRunResult, ForgeStatus
 from src.home.orders.board import BoardScan
@@ -1003,7 +1012,20 @@ class TerminalGuiTests(unittest.TestCase):
         self.assertIs(self.tab.stop.parentWidget(), self.tab.tabs)
         self.assertLess(self.tab.refresh.geometry().right(), self.tab.continue_button.geometry().left())
         self.assertLess(self.tab.tabs.geometry().bottom(), self.tab.search.mapTo(self.tab.view, QPoint(0, 0)).y())
+        self.assertEqual(self.tab.names[MEATBALLS], "普通星临者素肉丸")
+        self.assertEqual(self.tab._item_name(MEATBALLS), "普通星临者素肉丸  1★")
+        self.assertEqual(self.tab.names[BOARD], "软木板")
+        # Non-CJK locales without full prefixed entries fall back cleanly to the translated base name.
+        en_widget = SimpleNamespace(tr=lambda s: {"派派粉": "Pie Flour"}.get(s, s))
+        self.assertEqual(backpack_item_name(en_widget, 1400601), "Pie Flour")
+        self.assertEqual(format_graded_name(backpack_item_name(en_widget, 1400601), 1), "Pie Flour  1★")
+        jp_widget = SimpleNamespace(
+            tr=lambda s: {"普通派派粉": "普通のペペパウダー", "派派粉": "ペペパウダー"}.get(s, s)
+        )
+        self.assertEqual(backpack_item_name(jp_widget, 1400601), "普通のペペパウダー")
         grid = self.tab.grid
+        self.assertEqual(grid.filter_items("★", True), 0)
+        grid.filter_items("", True)
         self.assertEqual(grid.count(), len(BACKPACK_ITEMS) + len(FOOD_PRIORITIES))
         self.assertGreaterEqual(grid.visualRect(grid.model().index(0, 0)).height(), 100)
         self.tab.search.setText("ruanmub")
@@ -1589,6 +1611,13 @@ class TerminalGuiTests(unittest.TestCase):
             combo._commit_popup_row(0)
             self.assertEqual(combo.currentData(), BOARD)
             self.assertEqual(combo.count(), len(TERMINAL_RECIPES))
+            edit.setText("普通派派粉")
+            self.assertEqual(combo.currentData(), 1400601)
+            self.assertEqual(combo.currentData(Qt.ItemDataRole.DisplayRole), "普通派派粉  1★")
+            self.assertEqual(combo.choice_model.item_at(combo.choice_model.find_key(1400601)).label, "普通派派粉")
+            self.assertEqual(combo.choice_model.item_at(combo.choice_model.find_key(1400601)).grade, 1)
+            edit.setText("★")
+            self.assertEqual(combo.count(), 0)
             edit.setText("zzzz_nonexistent_item")
             self.assertEqual(combo.count(), 0)
             self.assertIsNone(combo.currentData())
@@ -1838,15 +1867,16 @@ class ForgeCascadeAndLocaleTests(unittest.TestCase):
             | set(FORGING_OPTION_LABELS.values())
             | set(EQUIPMENT_OPTION_LABELS.values())
         )
-        for locale in ("zh_CN", "zh_TW", "en_US", "es_ES", "ja_JP", "ko_KR"):
+        ensure_mo_compiled()
+        all_catalogs = load_catalogs()
+        for locale, catalog in all_catalogs.items():
             with self.subTest(locale=locale):
-                po = polib.pofile(f"i18n/{locale}/LC_MESSAGES/ok.po")
-                catalog = {entry.msgid: entry.msgstr for entry in po if entry.msgid}
+                compiled = read_mo(mo_path_for(locale))
                 missing = sorted(msgid for msgid in required_msgids if not catalog.get(msgid))
                 self.assertEqual(missing, [], f"Missing or empty translations in {locale}: {missing[:5]}")
+                self.assertEqual(catalog, compiled)
 
-        ja_po = polib.pofile("i18n/ja_JP/LC_MESSAGES/ok.po")
-        ja_catalog = {entry.msgid: entry.msgstr for entry in ja_po if entry.msgid}
+        ja_catalog = all_catalogs["ja_JP"]
         self.assertEqual(
             {slot: ja_catalog[slot] for slot in ("武器", "上装", "下装", "头饰", "手饰")},
             {

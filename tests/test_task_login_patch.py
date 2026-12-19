@@ -658,6 +658,40 @@ class TestTaskLoginPatch(unittest.TestCase):
         self._run_controller_start(connected=False, task=daily, executor=executor)
         self.assertFalse(getattr(executor, "_startup_login_pending", False))
 
+    def test_cloud_entry_marks_trigger_only_start_as_launched(self):
+        executor = _make_executor(paused=True)
+        device_manager = Mock()
+        device_manager.uses_child_session.return_value = False
+        device_manager.get_preferred_device.return_value = {
+            "device": "browser",
+            "connected": True,
+            "nick": "官方云游戏",
+        }
+        with (
+            patch.object(og, "device_manager", device_manager),
+            patch.object(og, "executor", executor, create=True),
+            patch.object(start_controller, "Handler"),
+            patch.object(start_controller, "communicate"),
+            patch.object(executor, "_start_thread_locked"),
+        ):
+            controller = start_controller.StartController({"start_timeout": 10}, executor.exit_event)
+
+            def fake_inner_start(self_ctrl, initial_refresh_done=False):
+                self_ctrl._last_start_entered_cloud = True
+                return True
+
+            with (
+                patch.object(controller, "check_auto_hdr"),
+                patch.object(controller, "check_gpu_driver_post_processing"),
+                patch.object(start_controller.StartController, "start_device", fake_inner_start),
+            ):
+                # Reinstall wrapper around our fake inner start_device.
+                self.stack.enter_context(patch.object(task_login_patch, "_PATCH_INSTALLED", False))
+                task_login_patch.install_task_login_patch()
+                self.assertTrue(controller.do_start(None))
+            self.assertTrue(getattr(executor, "_startup_login_pending", False))
+            self.assertTrue(getattr(executor, "_startup_login_launched", False))
+
     def test_startup_login_waits_until_capture_available_when_not_launched(self):
         executor = _make_executor(paused=True)
         executor.device_manager.capture_method.connected.return_value = False

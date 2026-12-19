@@ -439,11 +439,12 @@ Python 代码。导入他人路线时，请先检查 `meta.py` 及其导入的�
 │       └── lang/               lang JSON 读取器
 ├── ok_templates/               内置截图的完整游戏画面及源 COCO 标注
 ├── assets/templates/           按标注导出的运行时拆分模板
-├── assets/lang/                OCR 语言匹配 JSON（6 种语言）
-├── i18n/*/LC_MESSAGES/ok.po    UI 文案 gettext 国际化目录
+├── assets/lang/                OCR 语言匹配 JSON（5 种语言）
+├── i18n_src/                   UI 文案模块化翻译源（编译生成 i18n/*/LC_MESSAGES/ok.mo，不入库）
 ├── user_data/                  项目持久化数据（角色模板、战斗方案、路线、账号覆盖、日常汇总）
 ├── tests/                      unittest 单元测试
-├── scripts/ tools/             编译、检查、多语言维护等工具脚本
+├── scripts/release/            生成发布依赖、同步更新仓库的 Git 钩子
+├── tools/                      UI 翻译维护、游戏资源提取、模型训练和日志诊断
 ├── docs/                       项目与开发文档
 └── .github/workflows/          CI/CD（build / release / pr-test / docs）
 ```

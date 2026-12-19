@@ -4,11 +4,11 @@ from unittest.mock import Mock, call
 
 import cv2
 import numpy as np
-import polib
 from ok import WaitFailedException
 from ok.feature.FeatureSet import FeatureSet
 
 from src.config import config
+from src.core.i18n import ensure_mo_compiled, mo_path_for, read_mo
 from src.data.lang import SUPPORTED_LOCALES, get_lang_accessor
 from src.image import seed_shop as shop
 from src.tasks.onetime.seed_shop_task import SEEDS, SeedShopTask
@@ -88,10 +88,11 @@ class SeedShopTests(unittest.TestCase):
         self.assertTrue(t.should_ensure_main_on_start())
 
     def test_translated_options(self):
+        ensure_mo_compiled()
         for locale in SUPPORTED_LOCALES:
-            catalog = polib.mofile(str(ROOT / "i18n" / locale / "LC_MESSAGES/ok.mo"))
+            catalog = read_mo(mo_path_for(locale, ROOT / "i18n"))
             for key in (self.task.name, self.task.description, *SEEDS):
-                self.assertTrue(catalog.find(key).msgstr, (locale, key))
+                self.assertTrue(catalog.get(key), (locale, key))
 
     def test_enter_or_reenter_before_moving(self):
         t = self.task
@@ -148,7 +149,6 @@ class SeedShopTests(unittest.TestCase):
             ("Enter your home?", "Leave your home?"),
             ("農園に入りますか", "農園を出ますか"),
             ("홈에 입장", "홈에서 나가기"),
-            ("Entrar en tu hogar", "Salir de tu hogar"),
         ):
             self.frames(leave, "loading", enter, "loading")
             self.assertFalse(t._switch_home())

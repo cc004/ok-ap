@@ -281,7 +281,7 @@ def install_task_login_patch():
             launched_by_script = bool(device and not device.get("connected"))
             ok = original_start_device(self, initial_refresh_done=initial_refresh_done)
         if ok and getattr(_start_state, "in_do_start", False):
-            _start_state.launched = launched_by_script
+            _start_state.launched = launched_by_script or bool(getattr(self, "_last_start_entered_cloud", False))
         return ok
 
     def conflicts(task, controller=None):
