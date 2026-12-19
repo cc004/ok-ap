@@ -335,6 +335,14 @@ def has_red_digits(frame: MatLike, number: MatLike) -> bool:
     )
 
 
+def quantity_is_one(frame: MatLike) -> bool:
+    """A lone 1 in the preview is much narrower than a 7, even on the higher cooking row."""
+    digits = crop(reference_frame(frame), 0.730, 0.735, 0.798, 0.789)
+    gray = cv2.cvtColor(digits, cv2.COLOR_BGR2GRAY)
+    x, _, w, h = cv2.boundingRect((gray <= 145).astype(np.uint8))
+    return 13 <= h <= 19 and 4 <= w <= 7 and abs(x + w / 2 - digits.shape[1] / 2) <= 4
+
+
 def has_red_ingredient_count(frame):
     return any(
         has_red_digits(frame, crop(frame, x - 0.035, y - 0.012, x + 0.035, y + 0.012)) for x, y in INGREDIENT_COUNTS

@@ -26,6 +26,7 @@ from src.image.home_recipes import (
     matches_recipe_detail,
     material_choice_info,
     material_slot_selected,
+    quantity_is_one,
     recipe_tab_pos,
     visible_recipe_tabs,
 )
@@ -352,10 +353,11 @@ class ProductionPanel:
 
     def _quantity(self, frame):
         value = self._text(frame, (0.730, 0.747, 0.797, 0.789))
-        if value.isdecimal():
-            return int(value)
-        # A slim digit can touch the standard crop's top edge on cooking panels.
-        value = self._text(frame, (0.730, 0.735, 0.798, 0.789))
+        if not value.isdecimal():
+            # A slim digit can touch the standard crop's top edge on cooking panels.
+            value = self._text(frame, (0.730, 0.735, 0.798, 0.789))
+        if value == "7" and isinstance(self.task.executor.interaction, CloudInteraction) and quantity_is_one(frame):
+            return 1
         return int(value) if value.isdecimal() else None
 
     def no_upgrade_chance(self, frame):
@@ -380,16 +382,36 @@ class ProductionPanel:
 
     has_red_ingredient_count = staticmethod(has_red_ingredient_count)
 
+    def _cloud_steps(self, verify, button, steps):
+        # Holding +/- produces a single step. Recheck the recipe on every tap,
+        # then read the actual value before deciding how many more are needed.
+        sent = False
+        with self.task.executor.interaction.repeat_clicks():
+            for frame in self.task.loop(1.2, raise_if_time_out=False):
+                if frame is None or not verify(frame) or self.has_red_ingredient_count(frame):
+                    break
+                if self.task.click(button, QUANTITY_ROW_Y, down_time=0.025) is False:
+                    break
+                sent = True
+                steps -= 1
+                if not steps:
+                    break
+        self.task.sleep(0.2)
+        return sent
+
     def _cloud_quantity(self, verify, limit: int):
-        """Keep focus off the cloud IME. The caller accounts for the actual batch size."""
-        previous = None
-        tried_max = False
-        requested_max_from = None
-        increased_from = None
-        increments = 0
-        for frame in self.task.loop(30, raise_if_time_out=False):
-            if frame is None or not verify(frame):
+        """Use the preview buttons without focusing the cloud IME."""
+        minimum, minus, plus, maximum = 0.657, 0.678, 0.835, 0.858
+        previous = pressed = origin = None
+        retry_at = 0.0
+        seen_higher = False
+        for frame in self.task.loop(45, raise_if_time_out=False):
+            if frame is None:
                 previous = None
+                continue
+            if not verify(frame):
+                previous = pressed = origin = None
+                seen_higher = False
                 continue
             count = 0 if self.has_red_ingredient_count(frame) else self._quantity(frame)
             if count is None or count != previous:
@@ -398,33 +420,37 @@ class ProductionPanel:
                 continue
             if count == 0 or count == limit:
                 return frame, count
-            if requested_max_from is not None and requested_max_from < count < limit:
+            unchanged = count == origin
+            if unchanged and self.task.active_time() < retry_at:
+                self.task.sleep(0.1)
+                continue
+            if pressed == maximum and origin is not None and origin < count < limit:
+                # Only MAX visibly increasing the preview proves a smaller batch cap.
                 return frame, count
-            requested_max_from = None
-            if increased_from is not None and increased_from < count < limit:
-                increments += 1
-            increased_from = None
-            # Accept a smaller confirmed batch if repeated steps are expensive.
-            # The remaining quantity stays in the plan.
-            if increments >= 8 and 1 < count < limit:
-                return frame, count
-            hold = 0.02
-            if not tried_max and limit > 8:
-                x = 0.858  # MAX
-            elif count > limit and count - limit >= min(limit, 16):
-                x = 0.657  # MIN
-            elif count > limit:
-                x = 0.678  # minus
+
+            steps = 1
+            if count > limit:
+                seen_higher = True
+                button = minimum if count - limit > limit - 1 else minus
+                if button == minus:
+                    steps = count - limit
+            elif pressed == maximum and unchanged and count > 1:
+                # The previous batch may have left the preview at MAX. Step away
+                # and reselect it rather than assuming an unchanged click succeeded.
+                button = minus
+            elif not seen_higher and (limit - count > 8 or pressed == minus or (pressed == plus and unchanged)):
+                button = maximum
             else:
-                x = 0.835  # plus
-                if limit - count > 12 and increments < 3:
-                    hold = 0.85
-            if self.task.click(x, QUANTITY_ROW_Y, down_time=hold, after_sleep=0.20) is not False:
-                if x == 0.858:
-                    tried_max = True
-                    requested_max_from = count
-                elif x == 0.835:
-                    increased_from = count
+                button = plus
+                steps = limit - count
+            pressed = origin = None
+            if steps > 1:
+                sent = self._cloud_steps(verify, button, min(steps, 12))
+            else:
+                sent = self.task.click(button, QUANTITY_ROW_Y, down_time=0.05, after_sleep=0.2) is not False
+            if sent:
+                pressed, origin = button, count
+                retry_at = self.task.active_time() + 0.55
             previous = None
         raise HomeReadError("Could not verify cloud production quantity")
 

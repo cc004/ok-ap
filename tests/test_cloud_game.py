@@ -427,6 +427,25 @@ class CloudTests(unittest.TestCase):
             ],
         )
 
+    def test_repeat_clicks_release_each_tap_and_park_once_on_cancel(self):
+        events = []
+
+        def record(op, **fields):
+            events.append(fields["type"])
+            return True
+
+        capture = SimpleNamespace(session=SimpleNamespace(call=record, hwnd=77), connected=lambda: True)
+        device = CloudInteraction(capture, SimpleNamespace(hwnd=77))
+        with self.assertRaises(TaskDisabledException), device.repeat_clicks():
+            device.click(1603, 823, down_time=0)
+            device.click(1603, 823, down_time=0)
+            raise TaskDisabledException()
+        self.assertEqual(events, ["mouseMoved", *(["mousePressed", "mouseReleased"] * 2), "mouseMoved"])
+        self.assertFalse(device.buttons)
+        self.assertEqual(device.position, (1912, 1072))
+        device.click(1261, 823, down_time=0)
+        self.assertEqual(device.position, (1912, 1072))
+
     def test_cloud_idle_cursor_parking_and_scroll_chunks(self):
         from cloud import launcher
         from src.core.base_mixin.framework_override_mixin import FrameworkOverrideMixin

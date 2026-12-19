@@ -5,6 +5,7 @@ import math
 import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 
 from ok.device.capture import BaseCaptureMethod
 from ok.device.interaction import BaseInteraction
@@ -81,6 +82,7 @@ class CloudInteraction(BaseInteraction):
         self.position = (960, 540)
         self._position_synced = False
         self._park_after_release = False
+        self._click_state = threading.local()
 
     @property
     def background_route_hwnd(self):
@@ -206,7 +208,21 @@ class CloudInteraction(BaseInteraction):
         self.position = fields["x"], fields["y"]
         self._position_synced = True
 
+    @contextmanager
+    def repeat_clicks(self):
+        """Keep the pointer over a stepper between taps. Still release every press."""
+        previous = getattr(self._click_state, "repeating", False)
+        self._click_state.repeating = True
+        try:
+            yield
+        finally:
+            self._click_state.repeating = previous
+            if not previous:
+                self.park_cursor(delay=0)
+
     def park_cursor(self, *, delay=IDLE_CURSOR_RESTORE_DELAY):
+        if getattr(self._click_state, "repeating", False):
+            return
         with self.lock:
             if self.buttons:
                 return
