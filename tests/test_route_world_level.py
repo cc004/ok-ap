@@ -55,9 +55,7 @@ class WorldLevelTest(unittest.TestCase):
     def test_retry_refused_close(self):
         low = {"current_level": "current", "lowest_level": "Lv.1 - Lv.50"}
         self.play(
-            [{"region_title": "map", "level_range": "Lv.60 - Lv.90"}]
-            + [low] * 3
-            + [{"region_title": "map", **low}],
+            [{"region_title": "map", "level_range": "Lv.60 - Lv.90"}] + [low] * 3 + [{"region_title": "map", **low}],
             keys=[False, True],
         )
         self.assertEqual(self.task.send_key.call_count, 2)
