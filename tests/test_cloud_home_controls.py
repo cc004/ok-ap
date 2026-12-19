@@ -8,6 +8,8 @@ from src.data.home_buildings import HomeBuilding
 from src.home.buildings import BuildingNavigator
 from src.home.production import QUANTITY_ROW_Y, ProductionPanel
 from src.home.reading import HomeReadError
+from src.home.scheduler import TerminalRunner
+from src.image.home_buildings import building_scroll_distance
 from src.interaction.cloud_game import CloudInteraction
 
 
@@ -38,6 +40,27 @@ class CloudBuildingTests(unittest.TestCase):
         self.task.loop.side_effect = [[self.first, self.first], [self.last, self.first] * 4]
         with self.assertRaises(WaitFailedException):
             self.nav.scroll(down=False)
+
+    def test_overlapping_views_index_the_same_card_once(self):
+        scene = np.random.default_rng(1).integers(0, 256, (1114, 1920, 3), dtype=np.uint8)
+        first, second = scene[:1080], scene[34:]
+        self.assertEqual(building_scroll_distance(first, second), 34)
+        runner = TerminalRunner(self.task)
+        runner.nav = Mock(MAX_SCROLLS=2)
+        runner.nav.scroll.return_value = False
+        runner.nav.list_frame.side_effect = [first, second]
+        cards = [Mock(), Mock(), Mock()]
+        for box, y in zip(cards, (618, 584, 891), strict=True):
+            box.center.return_value = (303, y)
+        runner.nav.cards.side_effect = [{1: cards[0]}, {1: cards[1], 2: cards[2]}]
+        job = Mock()
+        job.recipe.buildings = (HomeBuilding.WORKSHOP,)
+        runner._index([job], exhaustive=True)
+        self.assertEqual(runner.locations[HomeBuilding.WORKSHOP], [(0, cards[0]), (1, cards[2])])
+
+    def test_repeated_texture_does_not_merge_locations(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        self.assertIsNone(building_scroll_distance(frame, frame))
 
 
 class CloudQuantityTests(unittest.TestCase):
