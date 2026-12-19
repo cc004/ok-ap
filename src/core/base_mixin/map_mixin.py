@@ -199,8 +199,7 @@ class MapMixin(TaskMixinBase):
                     self._return_map_hud()
                     return
                 if not opened and self._map_text(frame, "level_range", area):
-                    self.click(0.156, 0.158, after_sleep=0.65)
-                    opened = True
+                    opened = self.click(0.156, 0.158, after_sleep=0.65) is not False
                 continue
             if not opened or applied:
                 continue
@@ -224,15 +223,13 @@ class MapMixin(TaskMixinBase):
                 continue
             if lowest:
                 if len(enable) == 1:
-                    self.click(enable[0], after_sleep=0.8)
-                    applied = True
+                    applied = self.click(enable[0], after_sleep=0.8) is not False
                 elif current:
-                    self.send_key("esc", down_time=0.08, after_sleep=0.5)
-                    applied = True
+                    applied = self.send_key("esc", down_time=0.08, after_sleep=0.5) is not False
             elif value != last_range:
                 # The adjacent orb is always one level below the highlighted orb.
-                self.click(0.271, 0.202, after_sleep=0.75)
-                last_range = value
+                if self.click(0.271, 0.202, after_sleep=0.75) is not False:
+                    last_range = value
                 previous = None
         raise MapUnavailableError(self.tr("未能确认最低世界等级，已取消本次出发。"))
 

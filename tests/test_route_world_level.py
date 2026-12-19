@@ -7,8 +7,10 @@ from src.data.lang import get_lang_accessor
 
 
 class WorldLevelTest(unittest.TestCase):
-    def play(self, frames):
+    def play(self, frames, *, clicks=None, keys=None):
         task = Mock()
+        task.click.side_effect = clicks
+        task.send_key.side_effect = keys
         task.loop.return_value = frames
         task.tr.side_effect = str
         task._map_text.side_effect = lambda frame, key, region: (
@@ -36,6 +38,29 @@ class WorldLevelTest(unittest.TestCase):
         )
         self.assertEqual(self.task.click.call_count, 4)
         self.assertEqual(self.task.click.call_args.args[0].name, "apply")
+        self.task._return_map_hud.assert_called_once()
+
+    def test_retry_refused_open_step_and_apply(self):
+        region = {"region_title": "map", "level_range": "Lv.60 - Lv.90"}
+        high = {"current_level": "current", "level_range": "Lv.60 - Lv.90"}
+        low = {"enable_level": "apply", "lowest_level": "Lv.1 - Lv.50"}
+        self.play(
+            [region] * 2 + [high] * 4 + [low] * 3 + [{"region_title": "map", **low}],
+            clicks=[False, True] * 3,
+        )
+        self.assertEqual(self.task.click.call_count, 6)
+        self.assertEqual(self.task.click.call_args.args[0].name, "apply")
+        self.task._return_map_hud.assert_called_once()
+
+    def test_retry_refused_close(self):
+        low = {"current_level": "current", "lowest_level": "Lv.1 - Lv.50"}
+        self.play(
+            [{"region_title": "map", "level_range": "Lv.60 - Lv.90"}]
+            + [low] * 3
+            + [{"region_title": "map", **low}],
+            keys=[False, True],
+        )
+        self.assertEqual(self.task.send_key.call_count, 2)
         self.task._return_map_hud.assert_called_once()
 
     def test_ambiguous_or_missing_level_does_not_authorize_change(self):
