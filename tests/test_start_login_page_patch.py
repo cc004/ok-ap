@@ -33,11 +33,11 @@ def _load_login_source_frame():
     images = {image["id"]: image["file_name"] for image in coco["images"]}
     categories = {cat["id"]: cat["name"] for cat in coco["categories"]}
     for ann in coco["annotations"]:
-        if categories[ann["category_id"]] == FeatureList.login_out.value:
+        if categories[ann["category_id"]] == FeatureList.login_setting.value:
             frame = cv2.imread(str(SOURCE_DIR / images[ann["image_id"]]))
             assert frame is not None
             return frame
-    raise AssertionError("login_out annotation not found in ok_templates/coco_annotations.json")
+    raise AssertionError("login_setting annotation not found in ok_templates/coco_annotations.json")
 
 
 def _update_frame():
@@ -135,7 +135,7 @@ class TestStartLoginPagePatch(unittest.TestCase):
                 method.get_frame.side_effect = [np.zeros_like(login), login]
                 features = Mock()
                 features.find_feature.side_effect = lambda frame, name, **kw: (
-                    [object()] if frame is login and name == FeatureList.login_out.value else []
+                    [object()] if frame is login and name == FeatureList.login_setting.value else []
                 )
                 controller, _, _, _ = self._build_controller_env(
                     connected=False, capture_method=method, feature_set=features, mock_ready=False
@@ -162,7 +162,7 @@ class TestStartLoginPagePatch(unittest.TestCase):
     def test_blocks_launched_game_until_real_page_login_appears(self):
         login_frame = _load_login_source_frame()
         splash_frame = np.zeros_like(login_frame)
-        # ty: ignore[invalid-argument-type]  ok-script 3.0.23 FeatureSet.__init__ 漏标 str | None
+        # ty: ignore[invalid-argument-type]  ok-script 3.0.27 FeatureSet.__init__ 漏标 str | None
         feature_set = FeatureSet(debug=False, coco_json=None, **config["template_matching"])
 
         show_login = threading.Event()
@@ -209,7 +209,7 @@ class TestStartLoginPagePatch(unittest.TestCase):
     def test_do_start_blocks_task_execution_until_page_login_appears(self):
         login_frame = _load_login_source_frame()
         splash_frame = np.zeros_like(login_frame)
-        # ty: ignore[invalid-argument-type]  ok-script 3.0.23 FeatureSet.__init__ 漏标 str | None
+        # ty: ignore[invalid-argument-type]  ok-script 3.0.27 FeatureSet.__init__ 漏标 str | None
         feature_set = FeatureSet(debug=False, coco_json=None, **config["template_matching"])
 
         show_login = threading.Event()
@@ -294,7 +294,7 @@ class TestStartLoginPagePatch(unittest.TestCase):
 
     def test_issue_231_confirms_update_and_waits_for_login_even_after_long_download(self):
         ocr = ONNXPaddleOcr(logger=logging.getLogger(__name__), use_angle_cls=False, use_npu=False, use_openvino=True)
-        # ty: ignore[invalid-argument-type]  ok-script 3.0.23 允许拆分模板不传 COCO。
+        # ty: ignore[invalid-argument-type]  ok-script 3.0.27 允许拆分模板不传 COCO。
         features = FeatureSet(debug=False, coco_json=None, **config["template_matching"])
         login = _load_login_source_frame()
         update = _update_frame()
@@ -323,6 +323,38 @@ class TestStartLoginPagePatch(unittest.TestCase):
                     self.assertTrue(controller.start_device())
                 dm.interaction.click.assert_called_once_with(1173, 670, down_time=0.05)
                 self.assertIsNone(next(frames, None), "必须等到登录页出现才能启动任务")
+
+    def test_restart_prompt_must_explicitly_identify_the_update(self):
+        frame = _update_frame()
+        executor = Mock()
+        confirm = Mock()
+        executor.feature_set.find_feature.return_value = [confirm]
+        for message, expected in (
+            ("检测到更新内容，游戏即将重启", True),
+            ("检测到更新内容 游戏即将重启", True),
+            ("检测到游戏更新，需要重启游戏完成更新", True),
+            ("检测到游戏更新，请重启游戏完成更新", True),
+            ("请重启游戏完成更新", False),
+            ("偵測到遊戲更新，需要重新啟動遊戲完成更新", True),
+            ("偵測到遊戲更新，請重新啟動遊戲以完成更新", True),
+            ("需要更新 1.2G 的遊戲資源", True),
+            ("是否確認開始檢測遊戲資源完整性？", False),
+            ("檢查完成，遊戲即將重新啟動，重啟後將下載缺失資源", False),
+            ("檔案不完整，請重新啟動遊戲", False),
+            ("アップデートが見つかりました。アップデートを完了するにはゲームを再起動する必要があります。", True),
+            ("ゲームの更新が検出されました。ゲームを再起動し更新を完了してください。", True),
+            ("ゲームを再起動し更新を完了してください。", False),
+            ("ゲームリソースの整合性のチェックを行いますか？", False),
+            ("更新完毕，即将进入游戏！", False),
+            ("检查完成，游戏即将重启，重启后将下载缺失资源", False),
+            ("资源不完整，请重启游戏", False),
+            ("是否确认开始检测游戏资源完整性？", False),
+            ("リソースが不完全です。ゲームを再起動してください。", False),
+        ):
+            with self.subTest(message=message):
+                executor.ocr_lib.return_value.ocr.return_value = [[(None, (message, 0.99))]]
+                result = start_login_page_patch._find_resource_update_confirm(frame, executor)
+                self.assertIs(result, confirm if expected else None)
 
     def test_unrelated_confirmation_does_not_click_or_block_connected_game(self):
         method = Mock()
@@ -359,18 +391,21 @@ class TestStartLoginPagePatch(unittest.TestCase):
         login = _load_login_source_frame()
         method = Mock()
         method.connected.return_value = True
-        # ty: ignore[invalid-argument-type]  ok-script 3.0.23 允许拆分模板不传 COCO。
+        # ty: ignore[invalid-argument-type]  ok-script 3.0.27 允许拆分模板不传 COCO。
         features = FeatureSet(debug=False, coco_json=None, **config["template_matching"])
         controller, dm, _, _ = self._build_controller_env(connected=False, capture_method=method, feature_set=features)
         clock = Mock()
         clicks = []
-        frames = iter([(0, update), (1, update), (6, update), (7, update), (8, login)])
+        frames = iter([(0, update), (1, update), (6, update), (7, update), (8, update), (13, update), (14, login)])
 
         def capture(busy_wait=0):
             clock.monotonic.return_value, frame = next(frames)
             return frame
 
         def recognize(image):
+            if clock.monotonic() >= 8:
+                # 下载确认后还有重启提示。仍需核对新帧、限制重试频率并等待登录页。
+                return [[(None, ("检测到更新内容，", 0.98)), (None, ("游戏即将重启", 0.97))]]
             message = "是否退出游戏？" if clock.monotonic() == 6 else "需要更新 1.2 G 的游戏资源"
             return [[(None, (message, 0.99))]]
 
@@ -383,7 +418,8 @@ class TestStartLoginPagePatch(unittest.TestCase):
         dm.interaction.click.side_effect = click
         with patch.object(start_login_page_patch, "time", clock):
             self.assertTrue(controller.start_device())
-        self.assertEqual(clicks, [0, 7])
+        self.assertEqual(clicks, [0, 7, 13])
+        self.assertIsNone(next(frames, None))
 
     def test_cancel_start_unblocks_waiting_for_page_login(self):
         splash_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
@@ -473,7 +509,7 @@ class TestStartLoginPagePatch(unittest.TestCase):
 
         feature_set = Mock()
         feature_set.find_feature.side_effect = lambda frame, name, **kwargs: (
-            [object()] if frame is login_frame and name == FeatureList.login_out.value else []
+            [object()] if frame is login_frame and name == FeatureList.login_setting.value else []
         )
 
         controller, device_manager, communicate, _ = self._build_controller_env(
@@ -543,6 +579,157 @@ class TestStartLoginPagePatch(unittest.TestCase):
 
         source = inspect.getsource(startup_patches.install_startup_patches)
         self.assertIn("install_start_login_page_patch()", source)
+
+    def test_cloud_start_enters_lobby_and_accepts_main_or_login_page(self):
+        from src.data.page import page_main
+        from src.interaction.cloud_game import CloudCapture
+
+        session = Mock(hwnd=42)
+        session.connected.return_value = True
+        capture = CloudCapture(SimpleNamespace(hwnd=42), threading.Event(), session)
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        capture.get_frame = Mock(return_value=frame)
+        controller, dm, _, _ = self._build_controller_env(
+            connected=True,
+            capture_method=capture,
+            feature_set=Mock(),
+        )
+        dm.get_preferred_device.return_value = {"device": "browser", "connected": True, "nick": "官方云游戏"}
+        with (
+            patch.object(start_login_page_patch, "communicate") as bus,
+            patch("cloud.stream_recovery.enter_cloud_stream", return_value=(True, True, None)) as enter,
+            patch.object(
+                start_login_page_patch,
+                "_is_page_login_visible",
+                side_effect=lambda f, fs, page=None: page is page_main,
+            ),
+            patch.object(start_login_page_patch, "_find_resource_update_confirm", return_value=None),
+            patch.object(controller, "resize_to_requested_size"),
+        ):
+            self.assertTrue(controller.start_device())
+            enter.assert_called_once()
+            self.assertTrue(getattr(controller, "_last_start_entered_cloud", False))
+            bus.starting_emulator.emit.assert_not_called()
+
+    def test_cloud_start_failure_and_cancel_report_correctly(self):
+        from src.interaction.cloud_game import CloudCapture
+
+        session = Mock(hwnd=42)
+        session.connected.return_value = True
+        capture = CloudCapture(SimpleNamespace(hwnd=42), threading.Event(), session)
+        controller, dm, _, _ = self._build_controller_env(
+            connected=True,
+            capture_method=capture,
+            feature_set=Mock(),
+        )
+        dm.get_preferred_device.return_value = {"device": "browser", "connected": True, "nick": "官方云游戏"}
+        with (
+            patch.object(start_login_page_patch, "communicate") as bus,
+            patch("cloud.stream_recovery.enter_cloud_stream", return_value=(False, True, "云游戏窗口已关闭，请重试。")),
+        ):
+            self.assertFalse(controller.start_device())
+            bus.starting_emulator.emit.assert_called_once_with(True, "云游戏窗口已关闭，请重试。", 0)
+
+        controller._cancel_requested.set()
+        with (
+            patch.object(start_login_page_patch, "communicate") as bus,
+            patch("cloud.stream_recovery.enter_cloud_stream", return_value=(False, False, None)),
+        ):
+            self.assertFalse(controller.start_device())
+            bus.starting_emulator.emit.assert_not_called()
+
+    def test_cloud_start_launches_browser_lazily_when_disconnected(self):
+        from src.data.page import page_main
+        from src.interaction.cloud_game import CloudCapture
+
+        session = Mock(hwnd=42)
+        session.connected.return_value = True
+        capture = CloudCapture(SimpleNamespace(hwnd=42), threading.Event(), session)
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        capture.get_frame = Mock(return_value=frame)
+        controller, dm, _, _ = self._build_controller_env(
+            connected=False,
+            capture_method=capture,
+            feature_set=Mock(),
+        )
+        device = {"device": "browser", "connected": False, "nick": "官方云游戏"}
+        dm.capture_method = None
+        dm.cloud_selected = True
+        dm.get_preferred_device.return_value = device
+
+        def connect_cloud():
+            device["connected"] = True
+            dm.capture_method = capture
+            return True
+
+        dm.ensure_cloud_connected = Mock(side_effect=connect_cloud)
+        with (
+            patch.object(start_login_page_patch, "communicate") as bus,
+            patch("cloud.stream_recovery.enter_cloud_stream", return_value=(True, True, None)) as enter,
+            patch.object(
+                start_login_page_patch,
+                "_is_page_login_visible",
+                side_effect=lambda f, fs, page=None: page is page_main,
+            ),
+            patch.object(start_login_page_patch, "_find_resource_update_confirm", return_value=None),
+            patch.object(controller, "resize_to_requested_size"),
+        ):
+            self.assertTrue(controller.start_device())
+            dm.ensure_cloud_connected.assert_called_once_with()
+            enter.assert_called_once()
+            bus.starting_emulator.emit.assert_not_called()
+
+    def test_cloud_start_reports_lazy_browser_launch_failure(self):
+        from src.interaction.cloud_game import CloudCapture
+
+        session = Mock(hwnd=42)
+        session.connected.return_value = False
+        capture = CloudCapture(SimpleNamespace(hwnd=42), threading.Event(), session)
+        controller, dm, _, _ = self._build_controller_env(
+            connected=False,
+            capture_method=capture,
+            feature_set=Mock(),
+        )
+        dm.capture_method = None
+        dm.cloud_selected = True
+        dm.get_preferred_device.return_value = {"device": "browser", "connected": False, "nick": "官方云游戏"}
+        dm.ensure_cloud_connected = Mock(side_effect=OSError("Edge unavailable"))
+        with patch.object(start_login_page_patch, "communicate") as bus:
+            self.assertFalse(controller.start_device())
+            bus.starting_emulator.emit.assert_called_once_with(True, "Edge unavailable", 0)
+
+        dm.cloud_selected = False
+        dm.ensure_cloud_connected = Mock(return_value=False)
+        with patch.object(start_login_page_patch, "communicate") as bus:
+            self.assertFalse(controller.start_device())
+            bus.starting_emulator.emit.assert_called_once_with(True, None, 0)
+
+    def test_wait_until_login_page_does_not_reopen_closed_cloud_window(self):
+        from src.interaction.cloud_game import CloudCapture
+
+        session = Mock(hwnd=42)
+        session.connected.return_value = False
+        capture = CloudCapture(SimpleNamespace(hwnd=42), threading.Event(), session)
+        controller, dm, _, _ = self._build_controller_env(
+            connected=True,
+            capture_method=capture,
+            feature_set=Mock(),
+        )
+        with patch.object(start_login_page_patch, "communicate") as bus:
+            self.assertFalse(controller._wait_until_login_page(wait_for_login=True, allow_main=True))
+            dm.do_refresh.assert_not_called()
+            bus.starting_emulator.emit.assert_called_once_with(True, "云游戏窗口已关闭，请重试。", 0)
+
+        # Even if a concurrent device refresh clears capture_method to None after the first frame,
+        # the cloud startup wait must still exit cleanly with the closed-window message.
+        dm.capture_method = None
+        splash = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        with patch.object(start_login_page_patch, "communicate") as bus:
+            self.assertFalse(
+                controller._wait_until_login_page(first_capture=(capture, splash), wait_for_login=True, allow_main=True)
+            )
+            dm.do_refresh.assert_not_called()
+            bus.starting_emulator.emit.assert_called_once_with(True, "云游戏窗口已关闭，请重试。", 0)
 
 
 if __name__ == "__main__":

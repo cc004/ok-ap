@@ -7,11 +7,11 @@
 - Python：依赖通过 [uv](https://docs.astral.sh/uv/) 管理，`uv sync` 创建仓库本地 `.venv`，
   用 `uv run python ...` 执行。`pyproject.toml` + `uv.lock` 为唯一来源，
   `requirements.txt` 为发布流水线的派生产物（`uv run --locked python scripts/release/gen_release_requirements.py`），**勿手改**。
-- **锁定的框架版本是 `ok-script==3.0.23`**
+- **锁定的框架版本是 `ok-script==3.0.27`**
   （`pyproject.toml` / `uv.lock` / `requirements.txt` / `.venv` 四处一致）。
-  需要离线查阅框架源码时，可解压 wheel 到本地
-  （`python -m pip download ok-script==3.0.23 --no-deps`，
-  wheel 是 `py3-none-any`，解压即全部源码）。
+  Windows x64 的 CPython 3.12 wheel 含 Python 源码和 `ok/_bin/` 下的原生扩展。
+  可直接查阅 `.venv/Lib/site-packages/ok/`，也可下载后解压离线查阅
+  （`uv run --locked --with pip python -m pip download ok-script==3.0.27 --no-deps`）。
 - 测试：`run_tests.ps1`（经 `uv run`）或
   `uv run python -m unittest discover -s tests`。
   ⚠️ **不要用 `python -m ok.test.RunTests`**：它在跑完测试后会在
@@ -34,8 +34,15 @@
   不扫描旧目录、不继承共享配置或旧任务选择、不混读旧路段。
   新建或有效 V3 路线缺少配置时从 `src/route/default_meta.py` 初始化，
   禁止覆盖已有用户文件。整目录复制即可迁移。
-- 通用存储、导航和调度器在 `src/route/`，所有类型共用一次性任务 `RunRouteTask`
-  （运行路线）。浏览列表只静态读取类型名称，录制、回放和运行时重新加载所选路线的
+- 超级队列方案存放在 `user_data/configs/super_queue_plans.json`。正式运行在
+  `user_data/super_queue/timing.json` 保存按方案、账号和成员区分的定时触发记录和冷却时间。
+  试跑不读写这些时间。每次启动从头调度，游标、重试和让位进度仅在本次运行内有效。
+  停止后不读写断点，也不自动启动。
+  旧任务和旧方案只允许用户主动导入为草稿。
+  `src/super_queue/` 管理方案和调度。`SuperQueueTask` 由队列或管理页显式启动，
+  与手动制作 `HomeProductionTask` 互斥。终端账本在 `user_data/home/terminal.json`。
+- 通用存储、导航和调度器在 `src/route/`，路线与巡游共用 `SuperQueueTask`。
+  浏览列表只静态读取类型名称，录制、回放和运行时重新加载所选路线的
   `meta.py`，按 `META` 创建独立调度器。仅使用可信代码，测试使用临时路线。
   继承 `BaseScheduler` 可接管整个流程，继承 `DefaultScheduler` 可复用顺序导航。
   玩家从上一点直接录制，保存时的实际 X/Z 是本段终点。
@@ -56,6 +63,8 @@
   `src/core/game_window.py` 的 `capture_manual_frame(device_manager)`。
   取帧前后核对捕获后端和窗口身份。窗口最小化、目标变化或取帧失败时取消截图并提示用户，禁止保存或绑定旧帧。普通窗口切换焦点不影响截图。
 - 后台识别、任务异常留图和已保存图片的查看继续使用各自的画面，这些操作不应抢占前台焦点。
+- 本机和子会话默认使用 Python WGC，保留帧的 `SystemRelativeTime`。
+  3.0.27 原生 WGC 不提供该时间戳。升级时同时复核整帧、区域读取、GPU 识别和会话重建。
 
 ## 内置模板制作流程
 
@@ -99,9 +108,12 @@
 ## 代码风格
 
 - Python 模块文件用 `snake_case.py`，`tests/` 下用 `test_*.py`；类名仍用 `PascalCase`。
+- 发布流程专用脚本和 Git 钩子放在 `scripts/release/`。`tools/` 放开发、维护和诊断工具，
+  CI 也可以调用。UI 翻译统一通过 `tools/i18n.py` 维护，共用读写与编译逻辑放在 `src/core/i18n.py`。
 - 任务类基于 ok-script：`BaseTask` / `TriggerTask`，
   **本项目通用基类为 `src/core/base_game_task.py`**（不要直接继承 `BaseTask`）。
-- 任务字符串国际化：UI 文案走 `self.tr()` + `i18n/*/LC_MESSAGES/ok.po`；
+- 任务字符串国际化：UI 文案走 `self.tr()` + `i18n_src/<模块>.json`
+  （编译产物 `i18n/*/LC_MESSAGES/ok.mo` 不入库）；
   OCR 匹配文本走 `assets/lang/*.json` + `self.lang.<模块>.<key>`。两者**不要混用**。
 - 新增任务后必须在 `src/config.py` 的 `onetime_tasks` / `trigger_tasks` 中注册。
 - **改动本仓库代码前**：先看[开发指南中的目录职责表](docs/dev/development.md#目录职责)，确认这段逻辑该放哪一层哪个目录；
@@ -122,13 +134,13 @@
    先用 `migrate_config_file_keys(<任务名>, migrations)`（见
    `src/core/config_migration.py`）跑迁移测试，确认旧值已复制到新键。
 
-3. **同步 i18n**：键名变化后必须同步全部 `i18n/*/LC_MESSAGES/ok.po` 的 msgid
-   （msgid 必须与代码键名一致），再编译 `.mo` 并查重：
+3. **同步 i18n**：键名变化后必须同步 `i18n_src/<模块>.json` 中对应的 msgid
+   （msgid 必须与代码键名一致；`zh_CN` 与 msgid 相同时省略），
+   再格式化、校验并编译 `.mo`：
 
    ```bash
-   python tools/task_i18n_helper.py compile --i18n i18n  # 编译全部 .mo
-   python tools/task_i18n_helper.py check --i18n i18n    # 重复时退出码为 1
-   python scripts/validate_all.py                      # 编译并严查空 msgstr
+   uv run --locked python tools/i18n.py format
+   uv run --locked python tools/i18n.py compile --strict-format
    ```
 
 4. **同步文档**：搜索 `docs/` 中出现的旧键名并更新。
@@ -142,21 +154,47 @@
 `assets/lang/` 下的语言 JSON 中：
 
 - **新增 key 用语义化命名**，不要沿用旧的 `k_<md5前8位>` hash 风格。
-- 每个 key 下为 6 种语言节点
-  （`zh_CN`/`zh_TW`/`en_US`/`ja_JP`/`ko_KR`/`es_ES`），
+- 每个 key 下为 5 种语言节点
+  （`zh_CN`/`zh_TW`/`en_US`/`ja_JP`/`ko_KR`），
   格式 `{"string": "..."}` 或 `{"pattern": "..."}`。
 - 代码通过 `self.lang.<模块名>.<语义化key>` 读取，自动按当前 UI 语言选择（见 `src/data/lang/`）。
 - **lang JSON 只放 OCR 匹配文本**。UI 说明（如 `instructions` 富文本）
   **不用 lang JSON**，改用 `self.tr("中文msgid")` 走 ok 的 gettext i18n：
-  msgid 写入 `i18n/*/LC_MESSAGES/ok.po`（msgid 必须与代码字符串逐字一致，
-  含全角标点/`{占位符}`），再用
-  `python tools/task_i18n_helper.py compile --i18n i18n` 编译 `ok.mo` 生效。
-  加新文案时先用 `python tools/task_i18n_helper.py scan --task <任务文件>`
-  把该进 `.po` 的字符串列出来，避免漏翻。
+  msgid 按功能模块写入 `i18n_src/<模块>.json`（每个条目聚合 `zh_TW`/`en_US`/`ja_JP`/`ko_KR`，
+  `zh_CN` 默认等于 msgid 可省略；msgid 必须与代码字符串逐字一致，含全角标点/`{占位符}`）。
+  编译产物 `i18n/*/LC_MESSAGES/ok.mo` 不提交到 Git：本地启动与单元测试会按修改时间自动重新编译，
+  提交前可用 `uv run --locked python tools/i18n.py check --strict-format` 只做校验。
+  发版与 PR 测试自动运行 `tools/i18n.py compile --strict-format`。
+  加新文案时先用 `uv run --locked python tools/i18n.py scan --task <任务文件> --missing`
+  把尚未收录的字符串列出来，修改后运行
+  `uv run --locked python tools/i18n.py format` 保持排序规范。
 - **最小原则**：emoji、`└─`/`├─`、HTML
   标签/颜色等无需翻译的内容一律留在代码里拼，只把需翻译的纯文本放进 i18n 数据。
 
 ## 循环与重试规范（`self.loop`）
+
+**假定每一种游戏输入都可能被吞**，包括鼠标各键、键盘、组合键、按下与释放、长按、文本、移动、拖拽和滚轮。
+
+- 使用 `self.loop`（协作对象使用 `task.loop`）按“新截图 → 识别 → 操作”推进。
+  优先判定目标和中间状态。
+  在同一帧确认来源页面与操作条件，按当前目标重新定位。
+  输入后立即回到取帧，来源仍成立且目标未到就按节奏重试，直到目标画面或明确失败。
+  禁止发一次输入就退出、固定睡眠后假定成功或接被动等待。
+  禁止使用 `wait_*` 轮询接口或恢复 Action 生命周期编排。
+- 发送返回值、点击次数、缓存框和经过时间都不能证明成功。
+  跳过空帧、加载和未知画面。
+  弹窗和页面切换后丢弃旧坐标，按新状态处理。
+  需要稳定判定时用连续新帧和 `active_time()`。
+  设置总超时，保留暂停、取消及异常传播。
+- 切换、增减、填写数量、滚动和移动须核对当前值、位置或位移，只补缺失部分。
+  组合输入按完整手势处理，长按和拖拽保证取消及异常时释放。
+  节奏、战斗等限时输入按新帧重新判断有效窗口，过期不得补发。
+- 购买、交付、开工等不可重复结算的操作，只在原对象、数量、成本和提交前状态仍明确一致时节流重试。
+  任何生效迹象立即停止重发，核验结果。
+  无法区分已提交与失败时保留待核对记录并安全退出。
+  禁止重复记账或跨批次重放。
+- 修改交互必须覆盖连续吞输入、输入延迟、目标已达及来源消失，检查未知帧不误操作、超时和松键清理。
+  详见[截图状态循环](docs/dev/screen_loops.md)。
 
 在任务或 Mixin 中进行**带超时的轮询、重试或多帧检测**时，
 **严禁裸写** `while self.active_time() - start < time_out:`、
@@ -175,23 +213,20 @@
        可在循环后执行兜底逻辑或抛出业务异常（如 `WaitFailedException`）。
      - `raise_if_time_out=ExceptionInstance` 或 `ExceptionClass`：超时直接抛出指定的自定义异常。
 
-- **标准用法模式**：
+### 截图状态循环示例
 
-  ```python
-  # 模式 A（最常用）：默认取帧，找到目标即 break，超时自动抛 TimeoutError
-  for frame in self.loop(time_out=10):
-      if target := self.find_one(FeatureList.some_btn, frame=frame):
-          self.click(target)
-          break
-
-  # 模式 B：超时后执行特定兜底或抛业务异常（WaitFailedException）
-  for frame in self.loop(time_out=10, raise_if_time_out=False):
-      if self._check_success(frame):
-          return
-  raise WaitFailedException("操作超时")
-
-  # 模式 C：不需要自动取帧的时间控制循环
-  for _ in self.loop(time_out=10, yield_frame=False, raise_if_time_out=False):
-      if self.try_step():
-          return
-  ```
+```python
+def open_panel(self):
+    next_input = 0.0
+    for frame in self.loop(time_out=10):
+        if frame is None or self.is_loading_screen(frame):
+            continue
+        if self._panel_ready(frame):
+            return
+        if self.active_time() < next_input or not self._on_source_page(frame):
+            continue
+        if button := self.find_one(FeatureList.some_btn, frame=frame):
+            self.click(button)
+            next_input = self.active_time() + 0.4
+    # 仍未见目标时由 self.loop 抛出 TimeoutError
+```
