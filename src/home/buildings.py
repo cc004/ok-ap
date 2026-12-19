@@ -2,6 +2,8 @@
 
 from typing import Final
 
+import cv2
+import numpy as np
 from ok import WaitFailedException
 from ok.feature.Box import Box
 
@@ -12,6 +14,7 @@ from src.data.home_orders import CRAFTS_BY_BUILDING
 from src.data.page import page_home
 from src.image.home_buildings import BUILDING_GRID, building_grid_clear, find_building_cards, matches_building_detail
 from src.image.stability import hamming_distance, perceptual_hash
+from src.interaction.cloud_game import CloudInteraction
 
 
 class BuildingNavigator:
@@ -119,11 +122,34 @@ class BuildingNavigator:
                 retry_at = now + 1
         raise WaitFailedException("Building Management did not appear")
 
+    def _cloud_layout(self, box: Box):
+        # Cloud video noise and moving sprites can flip a whole-grid pHash
+        # even while the list is stationary. Let the card layout settle.
+        previous = None
+        for frame in self.task.loop(4, raise_if_time_out=False):
+            if not self.list_ready(frame):
+                previous = None
+                continue
+            gray = cv2.cvtColor(box.crop_frame(frame), cv2.COLOR_BGR2GRAY)
+            layout = cv2.GaussianBlur(cv2.resize(gray, (240, 132), interpolation=cv2.INTER_AREA), (5, 5), 0)
+            if previous is not None and np.mean(cv2.absdiff(previous, layout) > 13) < 0.025:
+                return layout
+            previous = layout
+            self.task.sleep(0.12)
+        raise WaitFailedException("Building list did not settle")
+
     def scroll(self, *, down: bool) -> bool:
         """滚动两行。持续多次看到原页才判断到达边界。"""
         before = None
         attempts = 0
         box = self.task.box_of_screen(*BUILDING_GRID)
+        if isinstance(self.task.executor.interaction, CloudInteraction):
+            first = self._cloud_layout(box)
+            for _ in range(3):
+                self.task.scroll_relative(0.5, 0.5, -18 if down else 18, after_sleep=0.65)
+                if np.mean(cv2.absdiff(first, self._cloud_layout(box)) > 15) > 0.05:
+                    return False
+            return True
         for frame in self.task.loop(6, raise_if_time_out=False):
             if not self.list_ready(frame):
                 continue

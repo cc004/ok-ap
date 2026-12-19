@@ -30,6 +30,7 @@ from src.image.home_recipes import (
     visible_recipe_tabs,
 )
 from src.image.stability import hamming_distance, perceptual_hash
+from src.interaction.cloud_game import CloudInteraction
 
 QUEUE_CAPACITY = 4
 IDLE_SLOT_BOX = (0.105, 0.510, 0.165, 0.866)
@@ -343,8 +344,58 @@ class ProductionPanel:
 
     has_red_ingredient_count = staticmethod(has_red_ingredient_count)
 
+    def _cloud_quantity(self, verify, limit: int):
+        """Keep focus off the cloud IME. The caller accounts for the actual batch size."""
+        previous = None
+        tried_max = False
+        requested_max_from = None
+        increased_from = None
+        increments = 0
+        for frame in self.task.loop(30, raise_if_time_out=False):
+            if frame is None or not verify(frame):
+                previous = None
+                continue
+            count = 0 if self.has_red_ingredient_count(frame) else self._quantity(frame)
+            if count is None or count != previous:
+                previous = count
+                self.task.sleep(0.12)
+                continue
+            if count == 0 or count == limit:
+                return frame, count
+            if requested_max_from is not None and requested_max_from < count < limit:
+                return frame, count
+            requested_max_from = None
+            if increased_from is not None and increased_from < count < limit:
+                increments += 1
+            increased_from = None
+            # Accept a smaller confirmed batch if repeated steps are expensive.
+            # The remaining quantity stays in the plan.
+            if increments >= 8 and 1 < count < limit:
+                return frame, count
+            hold = 0.02
+            if not tried_max and limit > 8:
+                x = 0.858  # MAX
+            elif count > limit and count - limit >= min(limit, 16):
+                x = 0.657  # MIN
+            elif count > limit:
+                x = 0.678  # minus
+            else:
+                x = 0.835  # plus
+                if limit - count > 12 and increments < 3:
+                    hold = 0.85
+            if self.task.click(x, QUANTITY_ROW_Y, down_time=hold, after_sleep=0.20) is not False:
+                if x == 0.858:
+                    tried_max = True
+                    requested_max_from = count
+                elif x == 0.835:
+                    increased_from = count
+            previous = None
+        raise HomeReadError("Could not verify cloud production quantity")
+
     def _quantity_preview(self, verify, limit=None):
         """少输一位、失焦或吞回车都会留下旧值。每次重新聚焦并输入整个数量。"""
+        if limit is not None and isinstance(self.task.executor.interaction, CloudInteraction):
+            return self._cloud_quantity(verify, limit)
         previous = entered_from = None
         retry_at = 0.0
         for frame in self.task.loop(8, raise_if_time_out=False):
