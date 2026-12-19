@@ -367,6 +367,18 @@ class MapUiModule(_LangModuleBaseT):
     marker_distance: re.Pattern[str]
     """(?i)^\\s*[0-9]{1,4}\\s*[m米]\\s*$"""
 
+    lowest_level: re.Pattern[str]
+    """(?i)^\\s*Lv\\.?\\s*1\\s*[-–~]\\s*Lv\\.?\\s*50\\s*$"""
+
+    level_range: re.Pattern[str]
+    """(?i)Lv\\.?\\s*\\d{1,3}\\s*[-–~]\\s*Lv\\.?\\s*\\d{1,3}"""
+
+    enable_level: re.Pattern[str]
+    """^启用该难度$"""
+
+    current_level: re.Pattern[str]
+    """^当前地图等级$"""
+
     region_title: re.Pattern[str]
     """冒险地图"""
 

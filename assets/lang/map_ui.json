@@ -39,6 +39,38 @@
         "ko_KR": {"pattern": "(?i)^\\s*[0-9]{1,4}\\s*m\\s*$"},
         "es_ES": {"pattern": "(?i)^\\s*[0-9]{1,4}\\s*m\\s*$"}
     },
+    "lowest_level": {
+        "zh_CN": {"pattern": "(?i)^\\s*Lv\\.?\\s*1\\s*[-–~]\\s*Lv\\.?\\s*50\\s*$"},
+        "zh_TW": {"pattern": "(?i)^\\s*Lv\\.?\\s*1\\s*[-–~]\\s*Lv\\.?\\s*50\\s*$"},
+        "en_US": {"pattern": "(?i)^\\s*Lv\\.?\\s*1\\s*[-–~]\\s*Lv\\.?\\s*50\\s*$"},
+        "ja_JP": {"pattern": "(?i)^\\s*Lv\\.?\\s*1\\s*[-–~]\\s*Lv\\.?\\s*50\\s*$"},
+        "ko_KR": {"pattern": "(?i)^\\s*Lv\\.?\\s*1\\s*[-–~]\\s*Lv\\.?\\s*50\\s*$"},
+        "es_ES": {"pattern": "(?i)^\\s*Lv\\.?\\s*1\\s*[-–~]\\s*Lv\\.?\\s*50\\s*$"}
+    },
+    "level_range": {
+        "zh_CN": {"pattern": "(?i)Lv\\.?\\s*\\d{1,3}\\s*[-–~]\\s*Lv\\.?\\s*\\d{1,3}"},
+        "zh_TW": {"pattern": "(?i)Lv\\.?\\s*\\d{1,3}\\s*[-–~]\\s*Lv\\.?\\s*\\d{1,3}"},
+        "en_US": {"pattern": "(?i)Lv\\.?\\s*\\d{1,3}\\s*[-–~]\\s*Lv\\.?\\s*\\d{1,3}"},
+        "ja_JP": {"pattern": "(?i)Lv\\.?\\s*\\d{1,3}\\s*[-–~]\\s*Lv\\.?\\s*\\d{1,3}"},
+        "ko_KR": {"pattern": "(?i)Lv\\.?\\s*\\d{1,3}\\s*[-–~]\\s*Lv\\.?\\s*\\d{1,3}"},
+        "es_ES": {"pattern": "(?i)Lv\\.?\\s*\\d{1,3}\\s*[-–~]\\s*Lv\\.?\\s*\\d{1,3}"}
+    },
+    "enable_level": {
+        "zh_CN": {"pattern": "^启用该难度$"},
+        "zh_TW": {"pattern": "^啟用該難度$"},
+        "en_US": {"pattern": "(?i)^(?:Enable|Apply) (?:this )?Difficulty$"},
+        "ja_JP": {"pattern": "^この難易度を適用$"},
+        "ko_KR": {"pattern": "^해당 난이도 적용$"},
+        "es_ES": {"pattern": "(?i)^Aplicar (?:esta )?dificultad$"}
+    },
+    "current_level": {
+        "zh_CN": {"pattern": "^当前地图等级$"},
+        "zh_TW": {"pattern": "^當前地圖等級$"},
+        "en_US": {"pattern": "(?i)^Current Map Level$"},
+        "ja_JP": {"pattern": "^現在のマップレベル$"},
+        "ko_KR": {"pattern": "^현재 지도 레벨$"},
+        "es_ES": {"pattern": "(?i)^Nivel del mapa actual$"}
+    },
     "region_title": {
         "zh_CN": {"pattern": "冒险地图"},
         "zh_TW": {"pattern": "冒險地圖"},

@@ -136,6 +136,10 @@ class MemberDialog(Dialog):
         self.enabled = _check(self.tr("启用"), m.enabled)
         self.quantity = _number(m.options.get("quantity", 1) if m.kind == "order" else 1, 1, 99999)
         self.kiln = _check(self.tr("使用元素石炉转换"), m.kind == "order" and m.options.get("kiln", False))
+        self.lowest_level = _check(
+            self.tr("出发前调至最低世界等级"),
+            m.kind in ("route", "patrol") and m.options.get("lowest_world_level") is True,
+        )
         self.options = QPlainTextEdit()
         self.options.setMaximumHeight(115)
         self.hint = Label("", "secondary", word_wrap=True)
@@ -145,6 +149,7 @@ class MemberDialog(Dialog):
         form.addRow(self.tr("备注"), self.label)
         form.addRow(self.tr("下单数量"), self.quantity)
         form.addRow("", self.kiln)
+        form.addRow("", self.lowest_level)
         form.addRow(self.tr("参数覆盖（JSON）"), self.options)
         form.addRow("", self.enabled)
         form.addRow(self.hint)
@@ -265,6 +270,7 @@ class MemberDialog(Dialog):
         self.target.setEnabled(bool(self.target.choice_model.rowCount()))
         self.form.setRowVisible(self.quantity, is_order)
         self.form.setRowVisible(self.kiln, is_order)
+        self.form.setRowVisible(self.lowest_level, kind in ("route", "patrol"))
         self.form.setRowVisible(self.options, kind == "task")
         self._hint()
 
@@ -303,7 +309,9 @@ class MemberDialog(Dialog):
             mode = self.mode.currentData()
             kind = self.kind.currentData()
             options = {}
-            if kind == "order":
+            if kind in ("route", "patrol") and self.lowest_level.isChecked():
+                options["lowest_world_level"] = True
+            elif kind == "order":
                 options = {"quantity": self.quantity.value(), "kiln": self.kiln.isChecked()}
             elif kind == "task":
                 options = json.loads(self.options.toPlainText().strip() or "{}")

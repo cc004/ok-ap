@@ -4087,3 +4087,9 @@ msgstr "Blanco"
 
 msgid "绿色"
 msgstr "Verde"
+
+msgid "出发前调至最低世界等级"
+msgstr "Usar el nivel de mundo más bajo antes de partir"
+
+msgid "未能确认最低世界等级，已取消本次出发。"
+msgstr "No se pudo verificar el nivel de mundo más bajo. Se canceló la salida."

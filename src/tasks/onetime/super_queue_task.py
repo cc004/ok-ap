@@ -361,6 +361,8 @@ class SuperQueueTask(BaseRouteTask):
         except (KeyError, ValueError, OSError) as exc:
             raise InvalidMember(str(exc)) from exc
         self._prepare_member()
+        if m.options.get("lowest_world_level") is True:
+            self.ensure_lowest_world_level()
         if m.kind == "route":
             self.run_route(plan)
         else:

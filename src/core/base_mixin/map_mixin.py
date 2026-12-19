@@ -183,6 +183,59 @@ class MapMixin(TaskMixinBase):
             self.sleep(0.12)
         raise MapUnavailableError("M did not open the player's map")
 
+    def ensure_lowest_world_level(self):
+        """Open the regional map and move left only on a verified difficulty screen."""
+        self._open_player_map()
+        opened = applied = False
+        last_range = None
+        previous = None
+        for frame in self.loop(time_out=25, raise_if_time_out=False):
+            if frame is None:
+                previous = None
+                continue
+            if self._map_text(frame, "region_title", TITLE):
+                area = (0.0185, 0.1112, 0.1825, 0.2093)
+                if self._map_text(frame, "lowest_level", area):
+                    self._return_map_hud()
+                    return
+                if not opened and self._map_text(frame, "level_range", area):
+                    self.click(0.156, 0.158, after_sleep=0.65)
+                    opened = True
+                continue
+            if not opened or applied:
+                continue
+            action_area = (0.35, 0.744, 0.65, 0.887)
+            enable = self._map_text(frame, "enable_level", action_area)
+            current = self._map_text(frame, "current_level", action_area)
+            if bool(enable) == bool(current):
+                previous = None
+                continue
+            # Level I has a shorter rewards panel. Never apply a higher tier on an OCR miss.
+            lowest = self._map_text(frame, "lowest_level", (0.35, 0.467, 0.66, 0.56))
+            higher = self._map_text(frame, "level_range", (0.205, 0.355, 0.535, 0.456))
+            if bool(lowest) == bool(higher):
+                previous = None
+                continue
+            value = _label((lowest or higher)[0].name)
+            observation = (value, bool(lowest), bool(enable))
+            if previous != observation:
+                previous = observation
+                self.sleep(0.15)
+                continue
+            if lowest:
+                if len(enable) == 1:
+                    self.click(enable[0], after_sleep=0.8)
+                    applied = True
+                elif current:
+                    self.send_key("esc", down_time=0.08, after_sleep=0.5)
+                    applied = True
+            elif value != last_range:
+                # The adjacent orb is always one level below the highlighted orb.
+                self.click(0.271, 0.202, after_sleep=0.75)
+                last_range = value
+                previous = None
+        raise MapUnavailableError(self.tr("未能确认最低世界等级，已取消本次出发。"))
+
     def _read_map_position(self, area=None):
         previous = None
         started = self.active_time()

@@ -4020,3 +4020,9 @@ msgstr "White"
 
 msgid "绿色"
 msgstr "Green"
+
+msgid "出发前调至最低世界等级"
+msgstr "Use the lowest world level before departure"
+
+msgid "未能确认最低世界等级，已取消本次出发。"
+msgstr "Could not verify the lowest world level. Departure cancelled."
