@@ -34,7 +34,9 @@ from src.tasks.onetime.commission_daily_task import (
     SONG_FINAL_NAME_BOX,
     CommissionDailyTask,
     EventStage,
+    FinalChapterUnconfirmed,
 )
+from src.tasks.onetime.daily_task import DailyTask
 
 SCREENSHOTS = Path(__file__).resolve().parents[1] / "ok_templates"
 FIXTURES = Path(__file__).parent / "fixtures" / "commission"
@@ -386,10 +388,38 @@ class TestEventCommission(unittest.TestCase):
     def test_final_never_falls_back_to_current_chapter(self):
         self.enable_final()
         self.frames((1, "other"), (2, "blur"), (3, "unreadable"), (62, "blur"))
-        with self.assertRaises(TimeoutError):
+        with self.assertRaises(FinalChapterUnconfirmed):
             self.task.run()
         self.assertEqual(self.actions, [(1, "XII")])
         self.finish.assert_not_called()
+
+    def test_daily_continues_only_after_return_from_unconfirmed_final(self):
+        daily = DailyTask(Mock(), Mock(tr=str))
+        daily.config = {"委托每日": True, "每日收菜": True, "生成汇总文件": False}
+        daily.log_info = Mock()
+        daily.screenshot = Mock()
+        daily.ensure_main = Mock()
+        daily.commission_daily.run = Mock(side_effect=FinalChapterUnconfirmed("末章未确认"))
+        claim = daily.claim_daily.run = Mock()
+        daily.run()
+        daily.screenshot.assert_called_once_with("DailyTask_FinalChapterUnconfirmed")
+        claim.assert_called_once()
+        assert daily.daily_runner is not None
+        summary = daily.daily_runner.final_summary
+        self.assertEqual(summary["failure_details"][""]["委托每日"], "末章未确认")
+        self.assertEqual(summary["per_round"][0]["success"], ["每日收菜"])
+
+        claim.reset_mock()
+        daily.ensure_main = Mock(side_effect=[None, RuntimeError("归位失败")])
+        with self.assertRaisesRegex(RuntimeError, "归位失败"):
+            daily.run()
+        claim.assert_not_called()
+
+        daily.ensure_main = Mock()
+        daily.commission_daily.run = Mock(side_effect=TimeoutError("战斗超时"))
+        with self.assertRaisesRegex(TimeoutError, "战斗超时"):
+            daily.run()
+        claim.assert_not_called()
 
 
 class TestCommissionOcr(unittest.TestCase):

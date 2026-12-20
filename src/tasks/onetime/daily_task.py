@@ -19,7 +19,7 @@ from src.tasks.daily.daily_feature import DailyFeature
 from src.tasks.daily.daily_summary import create_task_summary_report, open_local_path_with_default_app
 from src.tasks.daily.daily_task_runner import DailyTaskRunner
 from src.tasks.onetime.claim_daily_task import ClaimDailyTask
-from src.tasks.onetime.commission_daily_task import CommissionDailyTask
+from src.tasks.onetime.commission_daily_task import CommissionDailyTask, FinalChapterUnconfirmed
 from src.tasks.onetime.home_daily_task import HomeDailyTask
 from src.tasks.onetime.home_inventory_task import HomeInventoryTask
 from src.tasks.onetime.home_order_task import HomeOrderTask
@@ -112,6 +112,16 @@ class DailyTask(AccountMixin, BaseGameTask):
             self.ensure_main(time_out=30)
             return False
 
+    def _run_commission_daily(self):
+        try:
+            return self.commission_daily.run()
+        except FinalChapterUnconfirmed as exc:
+            self.screenshot("DailyTask_FinalChapterUnconfirmed")
+            if self.daily_runner is not None:
+                self.daily_runner.set_task_failure(str(exc), screenshot_taken=True)
+            self.ensure_main(time_out=30)
+            return False
+
     def build_task_plan(self):
         """声明日常任务执行清单。
 
@@ -121,7 +131,7 @@ class DailyTask(AccountMixin, BaseGameTask):
         return [
             (self.home_daily.switch_key, self._run_home_daily),
             # 委托每日在前：战斗会推进日常/周常活跃与大月卡任务进度
-            self.commission_daily.plan_item(),
+            (self.commission_daily.switch_key, self._run_commission_daily),
             # 把委托战斗产生的活跃度、任务进度一并领走
             self.claim_daily.plan_item(),
             self.home_order.plan_item(),

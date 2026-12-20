@@ -128,6 +128,10 @@ class EventStage:
     cost: int
 
 
+class FinalChapterUnconfirmed(TimeoutError):
+    """已识别活动关卡页，但未能在发起挑战前确认末章。"""
+
+
 class CommissionDailyTask(BaseGameTask):
     """委托每日任务：消耗体力反复刷选定的每日委托。
 
@@ -376,8 +380,8 @@ class CommissionDailyTask(BaseGameTask):
         next_input = 0.0
         selected = None
         leaving = False
-        error = TimeoutError(self.tr("未能确认活动入口、关卡或体力，已停止委托。"))
-        for frame in self.loop(60, raise_if_time_out=error):
+        selecting_final = False
+        for frame in self.loop(60, raise_if_time_out=False):
             if frame is None or self.is_loading_screen(frame) or self._handle_bond_level_up(frame):
                 continue
             if selected is not None and (enabled := self._game_auto_combat_enabled(frame)) is not None:
@@ -403,7 +407,8 @@ class CommissionDailyTask(BaseGameTask):
                 # 结算返回时可能暂时显示旧体力。未确认扣除或章节变化时不再开战。
                 if stage is None or (previous and stage.power >= previous.power):
                     continue
-                if final_only and not self._select_song_final(frame, stage.chapter):
+                selecting_final = final_only and not self._select_song_final(frame, stage.chapter)
+                if selecting_final:
                     next_input = self.active_time() + 0.8
                     continue
                 expected = selected or previous
@@ -425,6 +430,10 @@ class CommissionDailyTask(BaseGameTask):
             else:
                 continue
             next_input = self.active_time() + 0.8
+        message = self.tr("未能确认活动入口、关卡或体力，已停止委托。")
+        if selecting_final and selected is None:
+            raise FinalChapterUnconfirmed(message)
+        raise TimeoutError(message)
 
     def _enter_daily(self, page, names):
         self.ui_ensure(page)
