@@ -30,6 +30,8 @@ from src.tasks.onetime.commission_daily_task import (
     EVENT_CHEST_POWER_BOX,
     EVENT_OBJECTIVE_BOX,
     EVENT_TEAM_TITLE_BOX,
+    SONG_FINAL_CARD_BOX,
+    SONG_FINAL_NAME_BOX,
     CommissionDailyTask,
     EventStage,
 )
@@ -338,6 +340,57 @@ class TestEventCommission(unittest.TestCase):
                 self.assertEqual(self.actions, [])
                 self.finish.assert_not_called()
 
+    def enable_final(self):
+        task = self.task
+        task.config["祖灵战歌自动选择末章"] = True
+        task.swipe_relative = Mock(side_effect=lambda *args: self.actions.append((self.now, "swipe")))
+        team_ocr = task.ocr.side_effect
+
+        def read(box, *, frame, match=None):
+            if box == SONG_FINAL_CARD_BOX:
+                return [] if frame == "first" else ["XII"]
+            if box == SONG_FINAL_NAME_BOX:
+                return [] if frame == "blur" else [Box(0, 0, 1, 1, name="告灵之章")]
+            return team_ocr(box, frame=frame, match=match)
+
+        task.ocr.side_effect = read
+        self.boards["first"] = self.boards["blur"] = self.boards["other"]
+
+    def test_final_retries_swipe_and_card_until_chapter_and_team_match(self):
+        self.enable_final()
+        self.frames(
+            (1, "first"),
+            (1.2, "first"),
+            (2, "first"),
+            (3, "unknown"),
+            (4, "blur"),
+            (5, "other"),
+            (5.2, "other"),
+            (6, "other"),
+            (7, "board"),
+            (8, "wrong"),
+            (9, "team"),
+            (10, "battle"),
+            (11, "board"),
+            (12, "low"),
+            (13, "low"),
+            (14, "main"),
+        )
+        self.task.run()
+        self.assertEqual(
+            self.actions,
+            [(1, "swipe"), (2, "swipe"), (5, "XII"), (6, "XII"), (7, "challenge"), (9, "start"), (13, "esc")],
+        )
+        self.finish.assert_called_once()
+
+    def test_final_never_falls_back_to_current_chapter(self):
+        self.enable_final()
+        self.frames((1, "other"), (2, "blur"), (3, "unreadable"), (62, "blur"))
+        with self.assertRaises(TimeoutError):
+            self.task.run()
+        self.assertEqual(self.actions, [(1, "XII")])
+        self.finish.assert_not_called()
+
 
 class TestCommissionOcr(unittest.TestCase):
     @classmethod
@@ -361,6 +414,22 @@ class TestCommissionOcr(unittest.TestCase):
         for size in ((1920, 1080), (2560, 1440)):
             with self.subTest(size=size):
                 self.replay_event(size)
+
+    def test_final_card_requires_matching_details(self):
+        crop = _imread(FIXTURES / "zh_event_final_card.png")
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame[360:520, 920:1110] = crop
+        for size in ((1280, 720), (1920, 1080), (2560, 1440)):
+            with self.subTest(size=size):
+                task = self.make_task(*size)
+                task.click = Mock()
+                task.swipe_relative = Mock()
+                board = cv2.resize(frame, size)
+                self.assertFalse(task._select_song_final(board, "灵奏之章"))
+                self.assertTrue(task._select_song_final(board, "告灵之章"))
+                task.click.assert_called_once()
+                self.assertEqual(task.click.call_args.args[0].name, "XII")
+                task.swipe_relative.assert_not_called()
 
     def replay_event(self, size):
         task = self.make_task(*size)

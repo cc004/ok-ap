@@ -105,6 +105,9 @@ EVENT_VIEW_BOX = (0.710, 0.773, 0.925, 0.836)
 EVENT_POWER_BOX = (0.763, 0.023, 0.818, 0.058)
 EVENT_COST_BOX = (0.900, 0.600, 0.921, 0.645)
 EVENT_CHAPTER_BOX = (0.68, 0.150, 0.915, 0.215)
+# 祖灵战歌列表滑到最右时，第 XII 章卡片的编号和章名。章名下方还有一行装饰文字。
+SONG_FINAL_CARD_BOX = (0.482, 0.346, 0.575, 0.473)
+SONG_FINAL_NAME_BOX = (0.493, 0.423, 0.567, 0.456)
 EVENT_TEAM_TITLE_BOX = (0.14, 0.34, 0.445, 0.418)
 EVENT_CHALLENGE_BOX = (0.731, 0.900, 0.862, 0.942)
 EVENT_OBJECTIVE_BOX = (0.022, 0.296, 0.350, 0.337)
@@ -141,11 +144,13 @@ class CommissionDailyTask(BaseGameTask):
     #   3. 「账号配置」页可按账号覆盖（account_config_tab 收集声明了参数的子任务）
     sub_task_default_config: ClassVar[dict] = {
         "选择委托": "银光闪闪",
+        "祖灵战歌自动选择末章": False,
         "使用游戏内自动战斗": False,
     }
     # 与 sub_task_default_config 同键的说明文案
     sub_task_config_description: ClassVar[dict] = {
-        "选择委托": "活动委托会挑战游戏中当前选中的关卡，请先三星通关。",
+        "选择委托": "活动委托默认挑战当前选中的关卡，请先三星通关。",
+        "祖灵战歌自动选择末章": "仅对祖灵战歌生效。自动选择第 XII 章，无法确认时停止。",
         "使用游戏内自动战斗": "关闭时由脚本战斗，通关后开启游戏内自动战斗领取奖励。",
     }
     # 与 sub_task_default_config 同键的控件类型
@@ -352,8 +357,22 @@ class CommissionDailyTask(BaseGameTask):
         buttons = self.ocr(box=self.box_of_screen(*EVENT_VIEW_BOX), frame=frame, match=view)
         return buttons[0] if len(buttons) == 1 else None
 
+    def _select_song_final(self, frame, chapter: str) -> bool:
+        """仅在同一帧中第 XII 章的卡片名与右侧详情一致时允许挑战。"""
+        cards = self.ocr(box=self.box_of_screen(*SONG_FINAL_CARD_BOX), frame=frame, match="XII")
+        if not cards:
+            self.swipe_relative(0.46, 0.52, 0.12, 0.52, 0.45)
+        elif len(cards) == 1:
+            labels = self.ocr(box=self.box_of_screen(*SONG_FINAL_NAME_BOX), frame=frame)
+            if len(labels) == 1 and labels[0].name:
+                if labels[0].name == chapter:
+                    return True
+                self.click(cards[0])
+        return False
+
     def _enter_event(self, names, previous: EventStage | None):
-        """只挑战活动页当前选中的章节。体力不足时从关卡页逐层退出。"""
+        """默认保留游戏内的章节选择。体力不足时从关卡页逐层退出。"""
+        final_only = self.commission_name == "祖灵战歌" and self._sub_task_cfg("祖灵战歌自动选择末章")
         next_input = 0.0
         selected = None
         leaving = False
@@ -384,9 +403,14 @@ class CommissionDailyTask(BaseGameTask):
                 # 结算返回时可能暂时显示旧体力。未确认扣除或章节变化时不再开战。
                 if stage is None or (previous and stage.power >= previous.power):
                     continue
+                if final_only and not self._select_song_final(frame, stage.chapter):
+                    next_input = self.active_time() + 0.8
+                    continue
                 expected = selected or previous
                 if expected and (stage.chapter != expected.chapter or stage.cost != expected.cost):
                     continue
+                if final_only and selected is None:
+                    self.logger.info(f"Commission XII: {stage.chapter}, {stage.power} power, cost {stage.cost}")
                 if stage.power < stage.cost:
                     leaving = True
                     continue

@@ -9,6 +9,12 @@
     "ja_JP": "中断時のタスク:",
     "ko_KR": "중단 시 작업:"
   },
+  "仅对祖灵战歌生效。自动选择第 XII 章，无法确认时停止。": {
+    "zh_TW": "僅適用於祖靈戰歌。自動選擇第 XII 章，無法確認時停止。",
+    "en_US": "Only applies to Ancestral Spirit War Song. Selects Chapter XII and stops if the chapter cannot be verified.",
+    "ja_JP": "御霊の戦歌でのみ第 XII 章を自動選択します。章を確認できない場合は停止します。",
+    "ko_KR": "선령의 전투가에서만 제 XII 장을 자동으로 선택합니다. 장을 확인할 수 없으면 중지합니다."
+  },
   "任务结束后将执行情况写入 {folder}": {
     "zh_TW": "任務結束後會將執行結果寫入 {folder}",
     "en_US": "Write the task report to {folder} when finished.",
@@ -101,11 +107,11 @@
     "ja_JP": "デイリー報酬受け取り",
     "ko_KR": "일일 보상 수령"
   },
-  "活动委托会挑战游戏中当前选中的关卡，请先三星通关。": {
-    "zh_TW": "活動委託會挑戰遊戲中目前選取的關卡，請先以三星通關。",
-    "en_US": "Event commissions use the stage selected in the game. Clear it with three stars first.",
-    "ja_JP": "イベント依頼ではゲーム内で選択中のステージに挑戦します。事前に星3でクリアしてください。",
-    "ko_KR": "이벤트 의뢰는 게임에서 현재 선택한 스테이지에 도전합니다. 먼저 별 3개로 클리어하세요."
+  "活动委托默认挑战当前选中的关卡，请先三星通关。": {
+    "zh_TW": "活動委託預設挑戰目前選取的關卡，請先以三星通關。",
+    "en_US": "Event commissions use the selected stage by default. Clear it with three stars first.",
+    "ja_JP": "イベント依頼では通常、選択中のステージに挑戦します。事前に星3でクリアしてください。",
+    "ko_KR": "이벤트 의뢰는 기본적으로 선택한 스테이지에 도전합니다. 먼저 별 3개로 클리어하세요."
   },
   "清单任务总数: {total} | 成功: {success} | 失败: {failed} | 已中止: {aborted} | 跳过: {skipped} | 未处理: {pending}": {
     "zh_TW": "清單任務總數: {total} | 成功: {success} | 失敗: {failed} | 已中止: {aborted} | 略過: {skipped} | 未處理: {pending}",
@@ -120,6 +126,12 @@
   "生成汇总文件": {
     "zh_TW": "產生彙總檔案",
     "ja_JP": "レポートを作成"
+  },
+  "祖灵战歌自动选择末章": {
+    "zh_TW": "祖靈戰歌自動選擇最終章",
+    "en_US": "Select the final chapter of Ancestral Spirit War Song",
+    "ja_JP": "御霊の戦歌の最終章を自動選択",
+    "ko_KR": "선령의 전투가 마지막 장 자동 선택"
   },
   "自动打开汇总文件": {
     "zh_TW": "自動開啟彙總檔案",
