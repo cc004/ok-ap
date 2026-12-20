@@ -344,16 +344,16 @@ class TestEventCommission(unittest.TestCase):
         task = self.task
         task.config["祖灵战歌自动选择末章"] = True
         task.swipe_relative = Mock(side_effect=lambda *args: self.actions.append((self.now, "swipe")))
-        team_ocr = task.ocr.side_effect
+        team_ocr = task.ocr
 
         def read(box, *, frame, match=None):
             if box == SONG_FINAL_CARD_BOX:
                 return [] if frame == "first" else ["XII"]
             if box == SONG_FINAL_NAME_BOX:
                 return [] if frame == "blur" else [Box(0, 0, 1, 1, name="告灵之章")]
-            return team_ocr(box, frame=frame, match=match)
+            return team_ocr(box=box, frame=frame, match=match)
 
-        task.ocr.side_effect = read
+        task.ocr = Mock(side_effect=read)
         self.boards["first"] = self.boards["blur"] = self.boards["other"]
 
     def test_final_retries_swipe_and_card_until_chapter_and_team_match(self):
