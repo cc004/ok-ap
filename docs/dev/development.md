@@ -26,6 +26,7 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `src/core/game_window.py` | 定位游戏窗口，手动截图前后核对捕获目标，仅在子会话内处理截图焦点 |
 | `src/core/gathering.py` | 自动收集和路线收集共用的 F 提示定位、选中行图标与名称检查 |
 | `src/core/user_data.py` | 角色模板、战斗方案、路线及其调度配置、路线方案、账号覆盖、按键映射和日常汇总的持久化路径 |
+| `src/webui/` | 可选的远程面板、登录会话、任务观测与异色确认。桌面入口为 `src/gui/webui_settings.py`，配置和加盐密码摘要保存在 `user_data/configs/webui.json` |
 | `src/core/local_meta.py` | 路线与战斗方案共用的静态名称读取、临时 Python 包加载和清理 |
 | `src/account/` | `store.py` 管理账号注册表与配置覆盖，`context.py` 生成账号快照，`override_mixin.py` 将快照绑定到当前执行的任务，`login.py` 负责游戏登录页的账号切换和核对 |
 | `src/char/` | 角色身份、专属动作 `BaseChar.do_perform()` 和切入条件 |

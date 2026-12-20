@@ -12,3 +12,8 @@ class Globals(QObject):
         if app is not None:
             app.start_controller.STARTED_WINDOW_MIN_SIZE = app.config["supported_resolution"]["min_size"]
         install_startup_patches()
+        if app is not None and not getattr(app, "headless", False) and og.executor is not None:
+            from src.gui.webui_settings import WebUI
+
+            self.webui = WebUI(og.executor, app.tr)
+            app.app.aboutToQuit.connect(self.webui.close)

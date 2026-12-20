@@ -1,0 +1,344 @@
+{
+  "串流已结束": {
+    "zh_TW": "串流已結束",
+    "en_US": "Stream ended",
+    "ja_JP": "ストリーム終了",
+    "ko_KR": "스트리밍 종료"
+  },
+  "串流状态未知": {
+    "zh_TW": "串流狀態未知",
+    "en_US": "Stream status unknown",
+    "ja_JP": "ストリーム状態不明",
+    "ko_KR": "스트리밍 상태 알 수 없음"
+  },
+  "云游戏大厅": {
+    "zh_TW": "雲端遊戲大廳",
+    "en_US": "Cloud lobby",
+    "ja_JP": "クラウドロビー",
+    "ko_KR": "클라우드 로비"
+  },
+  "云游戏已连接": {
+    "zh_TW": "雲端遊戲已連線",
+    "en_US": "Cloud connected",
+    "ja_JP": "クラウド接続中",
+    "ko_KR": "클라우드 연결됨"
+  },
+  "云游戏排队中": {
+    "zh_TW": "雲端遊戲排隊中",
+    "en_US": "Queued for cloud play",
+    "ja_JP": "クラウド順番待ち",
+    "ko_KR": "클라우드 대기열"
+  },
+  "云游戏未连接": {
+    "zh_TW": "雲端遊戲未連線",
+    "en_US": "Cloud disconnected",
+    "ja_JP": "クラウド未接続",
+    "ko_KR": "클라우드 연결 안 됨"
+  },
+  "云游戏连接异常": {
+    "zh_TW": "雲端遊戲連線異常",
+    "en_US": "Cloud connection error",
+    "ja_JP": "クラウド接続エラー",
+    "ko_KR": "클라우드 연결 오류"
+  },
+  "仅看异常": {
+    "zh_TW": "僅看異常",
+    "en_US": "Warnings and errors",
+    "ja_JP": "警告とエラー",
+    "ko_KR": "경고와 오류만"
+  },
+  "任务日志": {
+    "zh_TW": "任務紀錄",
+    "en_US": "Task log",
+    "ja_JP": "タスクログ",
+    "ko_KR": "작업 로그"
+  },
+  "任务状态已变化，请重新确认。": {
+    "zh_TW": "任務狀態已變更，請重新確認。",
+    "en_US": "Task status changed. Review it again.",
+    "ja_JP": "状態が変わりました。もう一度確認してください。",
+    "ko_KR": "작업 상태가 변경되었습니다. 다시 확인하세요."
+  },
+  "保存并应用": {
+    "zh_TW": "儲存並套用",
+    "en_US": "Save and apply",
+    "ja_JP": "保存して適用",
+    "ko_KR": "저장 및 적용"
+  },
+  "保持暂停": {
+    "zh_TW": "保持暫停",
+    "en_US": "Stay paused",
+    "ja_JP": "一時停止を維持",
+    "ko_KR": "일시 정지 유지"
+  },
+  "允许其他设备连接（监听所有 IPv4 网卡）": {
+    "zh_TW": "允許其他裝置連線（監聽所有 IPv4 網路介面）",
+    "en_US": "Allow other devices to connect (all IPv4 interfaces)",
+    "ja_JP": "他の端末からの接続を許可（全 IPv4 インターフェイス）",
+    "ko_KR": "다른 기기 연결 허용(모든 IPv4 인터페이스)"
+  },
+  "发现异色，等待确认": {
+    "zh_TW": "發現異色，等待確認",
+    "en_US": "Shiny detected. Review required.",
+    "ja_JP": "色違いを検出、確認待ち",
+    "ko_KR": "이색 발견, 확인 대기 중"
+  },
+  "取帧": {
+    "zh_TW": "擷取時間",
+    "en_US": "Captured",
+    "ja_JP": "取得時刻",
+    "ko_KR": "캡처"
+  },
+  "可查看游戏画面、任务日志并控制当前任务。HTTP 不加密，仅限可信网络，请勿开放到公网。": {
+    "zh_TW": "可查看遊戲畫面、任務紀錄並控制目前任務。HTTP 未加密，僅限可信任網路，請勿對外開放。",
+    "en_US": "View game frames and task logs, and control the active task. HTTP is unencrypted. Use a trusted network only. Keep this port off the public internet.",
+    "ja_JP": "ゲーム画面とログの確認、実行中のタスクの操作ができます。HTTP は暗号化されないため、信頼できるネットワーク内でのみ使い、インターネットには公開しないでください。",
+    "ko_KR": "게임 화면과 로그를 보고 현재 작업을 제어할 수 있습니다. HTTP는 암호화되지 않습니다. 신뢰할 수 있는 네트워크에서만 사용하고 인터넷에 공개하지 마세요."
+  },
+  "启用远程面板": {
+    "zh_TW": "啟用遠端面板",
+    "en_US": "Enable remote dashboard",
+    "ja_JP": "リモートパネルを有効化",
+    "ko_KR": "원격 패널 활성화"
+  },
+  "尝试次数过多，请稍后重试。": {
+    "zh_TW": "嘗試次數過多，請稍後重試。",
+    "en_US": "Too many attempts. Try again later.",
+    "ja_JP": "試行回数が多すぎます。しばらくしてから再試行してください。",
+    "ko_KR": "시도 횟수가 너무 많습니다. 나중에 다시 시도하세요."
+  },
+  "已捕获，继续": {
+    "zh_TW": "已捕獲，繼續",
+    "en_US": "Caught, resume",
+    "ja_JP": "捕獲済み、再開",
+    "ko_KR": "포획 완료, 계속"
+  },
+  "已连接": {
+    "zh_TW": "已連線",
+    "en_US": "Connected",
+    "ja_JP": "接続中",
+    "ko_KR": "연결됨"
+  },
+  "异色记录": {
+    "zh_TW": "異色紀錄",
+    "en_US": "Shiny history",
+    "ja_JP": "色違いの履歴",
+    "ko_KR": "이색 기록"
+  },
+  "当前没有运行中的任务": {
+    "zh_TW": "目前沒有執行中的任務",
+    "en_US": "No active task",
+    "ja_JP": "実行中のタスクはありません",
+    "ko_KR": "실행 중인 작업 없음"
+  },
+  "手机访问时，将 127.0.0.1 换成此电脑的局域网地址。": {
+    "zh_TW": "手機連線時，將 127.0.0.1 換成本機的區域網路位址。",
+    "en_US": "On your phone, replace 127.0.0.1 with this computer’s LAN address.",
+    "ja_JP": "スマホでは 127.0.0.1 をこの PC の LAN アドレスに置き換えてください。",
+    "ko_KR": "휴대폰에서는 127.0.0.1을 이 컴퓨터의 LAN 주소로 바꾸세요."
+  },
+  "操作未确认，请检查任务状态。": {
+    "zh_TW": "操作未確認，請檢查任務狀態。",
+    "en_US": "Action unconfirmed. Check task status.",
+    "ja_JP": "操作を確認できません。タスクの状態を確認してください。",
+    "ko_KR": "작업 상태를 확인하세요. 동작이 확인되지 않았습니다."
+  },
+  "放大画面": {
+    "zh_TW": "放大畫面",
+    "en_US": "Enlarge frame",
+    "ja_JP": "画面を拡大",
+    "ko_KR": "화면 확대"
+  },
+  "无法保存远程面板设置。": {
+    "zh_TW": "無法儲存遠端面板設定。",
+    "en_US": "Could not save dashboard settings.",
+    "ja_JP": "設定を保存できませんでした。",
+    "ko_KR": "원격 패널 설정을 저장할 수 없습니다."
+  },
+  "无法登录，请检查密码。": {
+    "zh_TW": "無法登入，請檢查密碼。",
+    "en_US": "Sign-in failed. Check your password.",
+    "ja_JP": "ログインできません。パスワードを確認してください。",
+    "ko_KR": "로그인 실패. 비밀번호를 확인하세요."
+  },
+  "无法连接远程面板": {
+    "zh_TW": "無法連線到遠端面板",
+    "en_US": "Cannot reach the dashboard",
+    "ja_JP": "接続できません",
+    "ko_KR": "원격 패널에 연결할 수 없습니다"
+  },
+  "暂停任务": {
+    "zh_TW": "暫停任務",
+    "en_US": "Pause task",
+    "ja_JP": "タスクを一時停止",
+    "ko_KR": "작업 일시 정지"
+  },
+  "暂无匹配日志": {
+    "zh_TW": "尚無符合的紀錄",
+    "en_US": "No matching messages",
+    "ja_JP": "該当するログはありません",
+    "ko_KR": "해당 로그 없음"
+  },
+  "暂无异色截图": {
+    "zh_TW": "尚無異色截圖",
+    "en_US": "No shiny screenshots yet",
+    "ja_JP": "色違いの画像はありません",
+    "ko_KR": "이색 스크린샷 없음"
+  },
+  "最近画面": {
+    "zh_TW": "最近畫面",
+    "en_US": "Last frame",
+    "ja_JP": "最後の画面",
+    "ko_KR": "마지막 화면"
+  },
+  "未连接设备": {
+    "zh_TW": "未連接裝置",
+    "en_US": "No device",
+    "ja_JP": "端末未接続",
+    "ko_KR": "연결된 기기 없음"
+  },
+  "游戏画面": {
+    "zh_TW": "遊戲畫面",
+    "en_US": "Game preview",
+    "ja_JP": "ゲーム画面",
+    "ko_KR": "게임 화면"
+  },
+  "游戏窗口": {
+    "zh_TW": "遊戲視窗",
+    "en_US": "Game window",
+    "ja_JP": "ゲームウィンドウ",
+    "ko_KR": "게임 창"
+  },
+  "登录已过期，请重新登录。": {
+    "zh_TW": "登入已過期，請重新登入。",
+    "en_US": "Session expired. Sign in again.",
+    "ja_JP": "セッションの有効期限が切れました。再度ログインしてください。",
+    "ko_KR": "세션이 만료되었습니다. 다시 로그인하세요."
+  },
+  "确认继续当前路线？": {
+    "zh_TW": "確認繼續目前路線？",
+    "en_US": "Resume this route?",
+    "ja_JP": "現在のルートを再開しますか？",
+    "ko_KR": "현재 경로를 계속할까요?"
+  },
+  "空闲": {
+    "zh_TW": "閒置",
+    "en_US": "Idle",
+    "ja_JP": "待機中",
+    "ko_KR": "대기"
+  },
+  "等待云游戏登录": {
+    "zh_TW": "等待雲端遊戲登入",
+    "en_US": "Cloud sign-in required",
+    "ja_JP": "クラウドログイン待ち",
+    "ko_KR": "클라우드 로그인 대기"
+  },
+  "等待任务画面": {
+    "zh_TW": "等待任務畫面",
+    "en_US": "Waiting for a task frame",
+    "ja_JP": "タスクの画面を待機中",
+    "ko_KR": "작업 화면 대기 중"
+  },
+  "等待本机处理": {
+    "zh_TW": "等待本機處理",
+    "en_US": "Check the desktop",
+    "ja_JP": "PC での操作待ち",
+    "ko_KR": "PC에서 처리 대기 중"
+  },
+  "等待确认": {
+    "zh_TW": "等待確認",
+    "en_US": "Review needed",
+    "ja_JP": "確認待ち",
+    "ko_KR": "확인 대기 중"
+  },
+  "继续任务": {
+    "zh_TW": "繼續任務",
+    "en_US": "Resume task",
+    "ja_JP": "タスクを再開",
+    "ko_KR": "작업 계속"
+  },
+  "至少 8 位，已设置时留空可保留原密码": {
+    "zh_TW": "至少 8 碼，留空可保留原密碼",
+    "en_US": "8+ characters. Leave blank to keep the current password.",
+    "ja_JP": "8 文字以上。空欄で現在のパスワードを維持",
+    "ko_KR": "8자 이상. 비워 두면 기존 비밀번호 유지"
+  },
+  "访问密码": {
+    "zh_TW": "存取密碼",
+    "en_US": "Access password",
+    "ja_JP": "アクセスパスワード",
+    "ko_KR": "접속 비밀번호"
+  },
+  "访问端口": {
+    "zh_TW": "連接埠",
+    "en_US": "Port",
+    "ja_JP": "ポート",
+    "ko_KR": "포트"
+  },
+  "误报，继续": {
+    "zh_TW": "誤報，繼續",
+    "en_US": "False alarm, resume",
+    "ja_JP": "誤検出、再開",
+    "ko_KR": "오탐, 계속"
+  },
+  "请先在游戏中处理。确认后重新执行当前路线。": {
+    "zh_TW": "請先在遊戲中處理。確認後重新執行目前路線。",
+    "en_US": "Handle the encounter in the game first. Confirming reruns the current route.",
+    "ja_JP": "先にゲーム内で対応してください。確認後、現在のルートを再実行します。",
+    "ko_KR": "먼저 게임에서 처리하세요. 확인하면 현재 경로를 다시 실행합니다."
+  },
+  "请设置 8 至 128 位访问密码。": {
+    "zh_TW": "請設定 8 至 128 碼的存取密碼。",
+    "en_US": "Set an access password of 8 to 128 characters.",
+    "ja_JP": "8～128 文字のパスワードを設定してください。",
+    "ko_KR": "8~128자의 접속 비밀번호를 설정하세요."
+  },
+  "路线进度": {
+    "zh_TW": "路線進度",
+    "en_US": "Waypoint",
+    "ja_JP": "経由点",
+    "ko_KR": "경유지"
+  },
+  "远程面板": {
+    "zh_TW": "遠端面板",
+    "en_US": "Remote dashboard",
+    "ja_JP": "リモートパネル",
+    "ko_KR": "원격 패널"
+  },
+  "远程面板已关闭": {
+    "zh_TW": "遠端面板已關閉",
+    "en_US": "Remote dashboard is off",
+    "ja_JP": "リモートパネルは無効です",
+    "ko_KR": "원격 패널 꺼짐"
+  },
+  "远程面板未启动，请检查端口和依赖。": {
+    "zh_TW": "遠端面板未啟動，請檢查連接埠和相依套件。",
+    "en_US": "Could not start the dashboard. Check the port and dependencies.",
+    "ja_JP": "起動できません。ポートと依存パッケージを確認してください。",
+    "ko_KR": "시작하지 못했습니다. 포트와 종속 패키지를 확인하세요."
+  },
+  "远程面板配置无效，服务未启动。": {
+    "zh_TW": "遠端面板設定無效，服務未啟動。",
+    "en_US": "Invalid dashboard settings. The server is off.",
+    "ja_JP": "設定が無効なため、サーバーを起動しませんでした。",
+    "ko_KR": "설정 오류로 원격 패널을 시작하지 못했습니다."
+  },
+  "连接中断": {
+    "zh_TW": "連線中斷",
+    "en_US": "Disconnected",
+    "ja_JP": "切断されました",
+    "ko_KR": "연결 끊김"
+  },
+  "连接面板": {
+    "zh_TW": "連線到面板",
+    "en_US": "Connect",
+    "ja_JP": "接続",
+    "ko_KR": "연결"
+  },
+  "队列轮次": {
+    "zh_TW": "佇列輪次",
+    "en_US": "Cycle",
+    "ja_JP": "周回",
+    "ko_KR": "회차"
+  }
+}

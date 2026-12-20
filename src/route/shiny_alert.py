@@ -14,6 +14,15 @@ HISTORY = REPORTS_DIR / "shiny"
 _FILE = re.compile(r"shiny-[0-9]{8}-[0-9]{6}-[0-9]{6}\.png")
 
 
+def notifications() -> list[Path]:
+    if not HISTORY.is_dir() or HISTORY.is_symlink() or HISTORY.is_junction():
+        return []
+    return sorted(
+        (p for p in HISTORY.iterdir() if _FILE.fullmatch(p.name) and not p.is_symlink() and p.is_file()),
+        reverse=True,
+    )
+
+
 class ShinyAlert(RoutePause):
     """The detector has already marked the badge and masked the player ID."""
 
@@ -30,8 +39,6 @@ class ShinyAlert(RoutePause):
             raise OSError("Failed to encode the shiny notification")
         atomic_write(path, image.tobytes())
         self.saved_path = path
-        previous = sorted(
-            p for p in HISTORY.iterdir() if p != path and _FILE.fullmatch(p.name) and p.is_file() and not p.is_symlink()
-        )
-        for old in previous[:-11]:
+        previous = [p for p in notifications() if p != path]
+        for old in previous[11:]:
             old.unlink(missing_ok=True)

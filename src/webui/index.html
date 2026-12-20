@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>ok-ap · WebUI</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="brand" viewBox="0 0 40 40">
+    <path d="M2 21 20 3l5 5-13 13 5 5-5 5Z" fill="#75e6cd"/>
+    <path d="m15 32 13-13-5-5 5-5 10 10-18 18Z" fill="#55a6ff"/>
+    <path d="m16 20 4-4 4 4-4 4Z" fill="#fff"/>
+  </symbol>
+  <symbol id="screen" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="3"/><path d="M8 21h8m-4-3v3"/></symbol>
+  <symbol id="spark" viewBox="0 0 24 24"><path d="M10 3c1 6 3 8 9 9-6 1-8 3-9 9-1-6-3-8-9-9 6-1 8-3 9-9ZM19 2v6m-3-3h6"/></symbol>
+  <symbol id="list" viewBox="0 0 24 24"><path d="M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11"/></symbol>
+  <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
+  <symbol id="exit" viewBox="0 0 24 24"><path d="M10 4H4v16h6M9 12h12m-5-5 5 5-5 5"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4" d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="resume" viewBox="0 0 24 24"><path d="m6 4 13 8-13 8Z"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+</svg>
+<div id="entry">
+  <form id="login">
+    <div class="logo"><svg><use href="#brand"/></svg>ok-ap</div>
+    <h1 data-t>远程面板</h1>
+    <label for="password" data-t>访问密码</label>
+    <input id="password" type="password" autocomplete="current-password" maxlength="128" required>
+    <button class="primary"><span data-t>连接面板</span><svg><use href="#arrow"/></svg></button>
+    <p id="error" role="alert"></p>
+  </form>
+</div>
+<div id="panel" hidden>
+  <header><div class="wrap bar">
+    <div class="logo"><svg><use href="#brand"/></svg>ok-ap</div>
+    <span class="page" data-t>远程面板</span>
+    <span id="connection" class="dot"></span><time id="clock"></time>
+    <button id="logout"><svg><use href="#exit"/></svg><span data-t>退出登录</span></button>
+  </div></header>
+  <main class="wrap">
+    <section id="review" hidden>
+      <button id="latest"><img alt=""></button>
+      <div><h2 data-t>发现异色，等待确认</h2>
+        <p data-t>请先在游戏中处理。确认后重新执行当前路线。</p>
+      </div>
+      <div class="actions">
+        <button id="false_alarm" data-t>误报，继续</button>
+        <button id="caught" class="primary" data-t>已捕获，继续</button>
+      </div>
+    </section>
+    <section class="summary">
+      <div class="headline"><span id="state" class="dot"></span><span id="task"></span></div>
+      <h1 id="name"></h1>
+      <div class="details"><span id="cycle"></span><span id="section"></span><span id="point"></span></div>
+      <button id="toggle" hidden><svg><use href="#pause"/></svg><span></span></button>
+    </section>
+    <div class="grid">
+      <div class="visuals">
+        <section class="card">
+          <div class="heading">
+            <h2><svg><use href="#screen"/></svg><span data-t>游戏画面</span></h2>
+            <span id="device"></span>
+            <button id="enlarge" class="icon" data-label="放大画面" disabled><svg><use href="#expand"/></svg></button>
+          </div>
+          <div class="preview">
+            <span id="noFrame" data-t>等待任务画面</span>
+            <img id="frame" alt="" hidden>
+            <span id="stamp" hidden></span>
+          </div>
+        </section>
+        <section class="card captures">
+          <div class="heading"><h2><svg><use href="#spark"/></svg><span data-t>异色记录</span></h2>
+            <span id="count"></span>
+          </div>
+          <div id="history"></div>
+          <p id="empty" data-t>暂无异色截图</p>
+        </section>
+      </div>
+      <section class="card logs">
+        <div class="heading"><h2><svg><use href="#list"/></svg><span data-t>任务日志</span></h2>
+          <button id="filter" aria-pressed="false" data-t>仅看异常</button>
+        </div>
+        <ol id="lines"></ol>
+        <p id="noLogs" data-t>暂无匹配日志</p>
+      </section>
+    </div>
+  </main>
+</div>
+<dialog id="viewer">
+  <div class="heading"><strong></strong>
+    <button class="icon" data-label="关闭"><svg><use href="#close"/></svg></button>
+  </div>
+  <img alt="">
+</dialog>
+<dialog id="confirm">
+  <h2 data-t>确认继续当前路线？</h2>
+  <p id="reason"></p>
+  <form method="dialog">
+    <button value="cancel" data-t>保持暂停</button>
+    <button class="primary" value="ok"></button>
+  </form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

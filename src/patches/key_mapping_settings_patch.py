@@ -1,4 +1,4 @@
-"""在 ok-script 3.0.27 的应用设置之后插入按键映射，沿用原页面的导航和延迟加载。"""
+"""在 ok-script 应用设置之后插入按键映射与远程面板，沿用原页面的导航。"""
 
 from collections.abc import Callable
 from functools import wraps
@@ -22,10 +22,17 @@ def install_key_mapping_settings_patch():
 
     @wraps(original)
     def add_global_configs(self):
+        from ok import og
+
         from src.gui.key_mapping_settings import KeyMappingSettings
 
         section = KeyMappingSettings()
         self._add_section(section.title, section)
+        if webui := getattr(og.my_app, "webui", None):
+            from src.gui.webui_settings import WebSettings
+
+            remote = WebSettings(webui)
+            self._add_section(remote.title, remote)
         original(self)
 
     cast(_PatchableSettings, SettingsPage)._add_global_configs = add_global_configs

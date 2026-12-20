@@ -23,6 +23,7 @@ from src.patrol import Patrol, PatrolPoint, PatrolScheduler
 from src.patrol.store import patrol_store
 from src.route.base_scheduler import RoutePause
 from src.route.navigation import RouteInputReleaseError, RouteNavigationError
+from src.route.shiny_alert import ShinyAlert
 from src.route.store import route_store
 from src.route.task import BaseRouteTask
 from src.super_queue.model import PRODUCTION, Plan
@@ -129,11 +130,24 @@ class SuperQueueTask(BaseRouteTask):
         self.ensure_main(time_out=self.start_ensure_main_timeout)
         if self.single_kind != "patrol":
             try:
-                self.run_route(route_store.load(key))
+                self._play_route(route_store.load(key))
             except RoutePause:
                 return
             return
         self.run_patrol(patrol_store.load(key).directory)
+
+    def _play_route(self, route):
+        # Only a confirmed shiny may be reviewed. The previous scheduler and
+        # its inputs must have unwound before offering to restart the route.
+        while True:
+            try:
+                return self.run_route(route)
+            except ShinyAlert as alert:
+                review = vars(self.executor).get("review_shiny")
+                if not review or not review(self, alert):
+                    raise
+            self.executor.check_enabled()
+            self._prepare_member()
 
     def run_patrol(self, folder):
         self.progress = None
@@ -396,7 +410,7 @@ class SuperQueueTask(BaseRouteTask):
             raise InvalidMember(str(exc)) from exc
         self._prepare_member()
         if m.kind == "route":
-            self.run_route(plan)
+            self._play_route(plan)
         else:
             self.run_patrol(plan.directory)
         return ctx.result or Done()
