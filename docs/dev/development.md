@@ -1405,11 +1405,11 @@ self.find_button(box, thresholds=SKIP_BUTTON)
    （`self.next_frame()`），循环体内无需手动写 `self.next_frame()`。
    若不需要帧（或动作内部自行取帧），传 `yield_frame=False`（产出 `None`）。
 3. **超时行为可控**：
-   - `raise_if_time_out=True`（默认）：循环超时未提前 `break`/`return` 时抛出
+    - `raise_if_time_out=True`（默认）：循环超时未提前 `break`/`return` 时抛出
       `TimeoutError('Loop time out.')`。
-   - `raise_if_time_out=False`：超时后正常退出循环，
+    - `raise_if_time_out=False`：超时后正常退出循环，
       可在循环后执行兜底逻辑或抛出业务异常（如 `WaitFailedException`）。
-   - `raise_if_time_out=ExceptionInstance` 或 `ExceptionClass`：超时直接抛出指定的自定义异常。
+    - `raise_if_time_out=ExceptionInstance` 或 `ExceptionClass`：超时直接抛出指定的自定义异常。
 
 ### 输入重试
 
