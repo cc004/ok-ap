@@ -149,6 +149,12 @@
     "ja_JP": "巡回ルート",
     "ko_KR": "순찰 경로"
   },
+  "开始 {time}": {
+    "zh_TW": "開始 {time}",
+    "en_US": "Start {time}",
+    "ja_JP": "開始 {time}",
+    "ko_KR": "시작 {time}"
+  },
   "当前巡游没有这张地图的子路线，请先新增子路线。": {
     "zh_TW": "目前巡遊沒有這張地圖的子路線，請先新增子路線。",
     "en_US": "This patrol has no sub-route on this map. Add a sub-route first.",
@@ -190,6 +196,12 @@
     "en_US": "{sub_count} pts here · {count} total · {distance:.0f} m",
     "ja_JP": "このサブルート {sub_count} 地点・計 {count} 地点・{distance:.0f} m",
     "ko_KR": "현재 하위 경로 {sub_count}개 · 총 {count}개 · {distance:.0f}m"
+  },
+  "本子路线 {sub_count} 点 · 已启用 {enabled}/{total} 条 · 共 {count} 点": {
+    "zh_TW": "本子路線 {sub_count} 點 · 已啟用 {enabled}/{total} 條 · 共 {count} 點",
+    "en_US": "{sub_count} pts here · {enabled}/{total} enabled · {count} total",
+    "ja_JP": "このサブルート {sub_count} 地点・{enabled}/{total} 有効・計 {count} 地点",
+    "ko_KR": "현재 하위 경로 {sub_count}개 · {enabled}/{total} 사용 중 · 총 {count}개"
   },
   "查看路线": {
     "zh_TW": "檢視路線",
@@ -238,6 +250,12 @@
     "en_US": "Segment {number}",
     "ja_JP": "区間 {number}",
     "ko_KR": "{number}번째 구간"
+  },
+  "结束 {time}": {
+    "zh_TW": "結束 {time}",
+    "en_US": "End {time}",
+    "ja_JP": "終了 {time}",
+    "ko_KR": "종료 {time}"
   },
   "绿色已完成 · 橙色当前段 · 虚线待巡游 · 蓝点为玩家 · 黄星为小地图定位 · 粉星为视野发现处": {
     "zh_TW": "綠色已完成 · 橘色目前路段 · 虛線待巡遊 · 藍點為玩家 · 黃星為小地圖定位 · 粉星為視野發現處",

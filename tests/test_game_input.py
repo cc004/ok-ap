@@ -59,8 +59,9 @@ class GameInputTest(unittest.TestCase):
         self.activate.assert_not_called()
         self.sleep.assert_not_called()
         self.fg.side_effect = [99, 42, 99]
-        with self.assertRaises(mouse.InputFocusError):
+        with self.assertRaises(mouse.InputFocusError) as caught:
             self.device.send_key("w")
+        self.assertEqual(caught.exception.hwnd, 42)
         self.device.keyboard.press.assert_not_called()
 
     def test_failed_activation_suppresses_every_new_input(self):
@@ -101,13 +102,36 @@ class GameInputTest(unittest.TestCase):
     def test_real_click_rechecks_focus_and_pointer_after_wait(self):
         callback = Mock()
         self.hit.return_value = 99
-        with self.assertRaises(mouse.InputFocusError):
+        with self.assertRaises(mouse.InputFocusError) as caught:
             mouse.run_at_window_pos(42, callback, 960, 540)
+        self.assertEqual(caught.exception.hwnd, 42)
+        self.assertFalse(caught.exception.activate)
         self.hit.return_value = 42
         self.fg.side_effect = [42, 99, 99]
         with self.assertRaises(mouse.InputFocusError):
             mouse.run_at_window_pos(42, callback, 960, 540)
         callback.assert_not_called()
+
+    def test_cleanup_releases_all_held_inputs_without_activating_or_repeating_release(self):
+        self.device.send_key_down("w")
+        self.device.send_key_down("w")
+        self.device.mouse_down(20, 30)
+        self.fg.return_value = 99
+        self.device.release_inputs()
+        self.device.release_inputs()
+        self.device.keyboard.release.assert_called_once()
+        self.assertEqual([c.args[1] for c in self.post.call_args_list].count(win32con.WM_LBUTTONUP), 1)
+        self.assertFalse(self.device._pressed_keys)
+        self.assertFalse(self.device._held_buttons)
+        self.activate.assert_not_called()
+
+    def test_cleanup_attempts_other_keys_after_one_release_fails(self):
+        self.device.send_key_down("w")
+        self.device.send_key_down("a")
+        self.device.keyboard.release.side_effect = [OSError("release"), None]
+        with self.assertRaises(game_interaction.InputReleaseError):
+            self.device.release_inputs()
+        self.assertEqual(list(self.device._pressed_keys), ["a"])
 
     def test_middle_accepts_locked_center_and_releases_after_focus_loss(self):
         self.cursor.return_value = (959, 539)

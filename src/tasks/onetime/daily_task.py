@@ -80,7 +80,7 @@ class DailyTask(AccountMixin, BaseGameTask):
         self.config_description.update(
             {
                 "家园每日": self.tr(
-                    "收菜并领取已孵化的奇波。可在「家园每日」中开启自动孵蛋、自动买种子和自动添加种子。"
+                    "收菜并领取已孵化的奇波。可在「家园每日」中开启自动孵蛋、自动买种子、自动添加种子和闪亮奇珍。"
                 ),
                 "委托每日": "执行委托每日：消耗体力刷选定的每日委托（需先解锁自动战斗）",
                 "每日收菜": "执行每日收菜：邮件、惊喜盒子、日常/周常活跃、大月卡",
@@ -112,6 +112,10 @@ class DailyTask(AccountMixin, BaseGameTask):
             self.ensure_main(time_out=30)
             return False
 
+    def _run_home_step(self, feature):
+        assert self.daily_runner is not None
+        return feature.run(issued=self.daily_runner.home_issued)
+
     def build_task_plan(self):
         """声明日常任务执行清单。
 
@@ -124,8 +128,8 @@ class DailyTask(AccountMixin, BaseGameTask):
             self.commission_daily.plan_item(),
             # 把委托战斗产生的活跃度、任务进度一并领走
             self.claim_daily.plan_item(),
-            self.home_order.plan_item(),
-            self.home_inventory.plan_item(),
+            (self.home_order.switch_key, lambda: self._run_home_step(self.home_order)),
+            (self.home_inventory.switch_key, lambda: self._run_home_step(self.home_inventory)),
         ]
 
     # ── 主执行入口 ────────────────────────────────────────

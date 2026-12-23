@@ -11,6 +11,7 @@ Enhancements installed before starting ``ok.child_session.agent_server.run``:
 - WGC QPC ``frame_timestamp`` propagation on every captured frame
 - ``full_path`` / ``iconic`` / PID-aware foreground reporting in ``window_info``
 - ``kill_game`` command scoped strictly to this child session
+- In-memory process audio for opt-in combat listeners
 """
 
 from __future__ import annotations
@@ -413,6 +414,7 @@ def install_agent_enhancements() -> None:
     original_window_info = agent_server.Agent.window_info
     original_handle = agent_server.Agent.handle
     original_serve = agent_server.Agent.serve
+    audio_lock = threading.Lock()
 
     def _get_capture_worker(self) -> _WgcCaptureWorker:
         worker = getattr(self, "_wgc_worker", None)
@@ -465,6 +467,10 @@ def install_agent_enhancements() -> None:
             return original_serve(self)
         finally:
             _set_session_awake(False)
+            with audio_lock:
+                relay = getattr(self, "_audio_relay", None)
+                if relay is not None:
+                    relay.close()
             worker = getattr(self, "_wgc_worker", None)
             if worker is not None:
                 worker.close()
@@ -569,6 +575,23 @@ def install_agent_enhancements() -> None:
                 return {"ok": True}, None
             finally:
                 lock.release()
+        if cmd in ("audio_read", "audio_stop"):
+            token = req.get("listener")
+            if not isinstance(token, str) or len(token) != 32 or any(c not in "0123456789abcdef" for c in token):
+                return {"error": "Invalid audio listener"}, None
+            with audio_lock:
+                relay = getattr(self, "_audio_relay", None)
+                if cmd == "audio_stop":
+                    if relay is not None:
+                        relay.close(token)
+                    return {"ok": True}, None
+                if self.exit_event.is_set():
+                    return {"error": "Child-session agent is stopping"}, None
+                if relay is None:
+                    from src.audio.child_audio import ChildAudioRelay
+
+                    relay = self._audio_relay = ChildAudioRelay(self.window, self.session, self.project_dir)
+                return relay.read(token)
         if cmd == "launch":
             path = req.get("path") or ""
             if _has_running_game_process(self.window.exe_names, self.session, extra_path=path):
