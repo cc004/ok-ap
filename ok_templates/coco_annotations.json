@@ -545,6 +545,24 @@
       "file_name": "screenshot_20261217_231321.png",
       "width": 1920,
       "height": 1080
+    },
+    {
+      "id": 99,
+      "file_name": "shiny_19-17.png",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "id": 100,
+      "file_name": "shiny_48-26.png",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "id": 102,
+      "file_name": "shiny_cards.png",
+      "width": 1920,
+      "height": 1080
     }
   ],
   "annotations": [
@@ -1626,6 +1644,71 @@
       ],
       "area": 1170.0,
       "iscrowd": 0
+    },
+    {
+      "id": 228,
+      "image_id": 63,
+      "category_id": 223,
+      "bbox": [
+        280.0,
+        958.0,
+        63.0,
+        62.0
+      ],
+      "area": 3906.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 233,
+      "image_id": 100,
+      "category_id": 228,
+      "bbox": [
+        1318.0,
+        597.0,
+        40.0,
+        39.0
+      ],
+      "area": 1560.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 244,
+      "image_id": 99,
+      "category_id": 224,
+      "bbox": [
+        103.0,
+        238.0,
+        64.0,
+        25.0
+      ],
+      "area": 1600.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 255,
+      "image_id": 102,
+      "category_id": 229,
+      "bbox": [
+        273.0,
+        175.0,
+        50.0,
+        50.0
+      ],
+      "area": 2500.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 256,
+      "image_id": 102,
+      "category_id": 230,
+      "bbox": [
+        355.0,
+        226.0,
+        94.0,
+        128.0
+      ],
+      "area": 12032.0,
+      "iscrowd": 0
     }
   ],
   "categories": [
@@ -2036,6 +2119,31 @@
     {
       "id": 222,
       "name": "login_setting",
+      "supercategory": ""
+    },
+    {
+      "id": 223,
+      "name": "shiny_entry",
+      "supercategory": ""
+    },
+    {
+      "id": 224,
+      "name": "shiny_selected",
+      "supercategory": ""
+    },
+    {
+      "id": 228,
+      "name": "shiny_slider",
+      "supercategory": ""
+    },
+    {
+      "id": 229,
+      "name": "shiny_discount",
+      "supercategory": ""
+    },
+    {
+      "id": 230,
+      "name": "shiny_rainbow",
       "supercategory": ""
     }
   ]

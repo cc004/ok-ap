@@ -6,8 +6,8 @@ from dataclasses import dataclass
 
 import cv2
 
+from src.data.home_tabs import Order
 from src.data.page import page_home_order
-from src.home.planner import Order
 from src.home.reading import HomeReadError, clean, ratio, recognize
 from src.image.home_items import reference_frame
 from src.image.home_order_board import board_row
@@ -45,7 +45,8 @@ class OrderBoard:
         raise HomeReadError("Could not read order count")
 
     def _submit(self, card, remaining, pending):
-        """同一行可能共享材料。每次交单都在新帧核对数量、原卡和预留。"""
+        """重试前在新帧核对原卡、数量、图标和提交按钮。"""
+        ctx = vars(self.task).get("queue_context")
         submitted = False
         changed = False
         retry_at = 0.0
@@ -60,7 +61,7 @@ class OrderBoard:
             frame = reference_frame(current)
             count = self._count(frame)
             if submitted and count == remaining - 1:
-                return True, order, []
+                return True, order
             if count is None:
                 continue
             if count != remaining:
@@ -73,8 +74,7 @@ class OrderBoard:
             )
             if target is None or not target.ready:
                 if not submitted:
-                    updated = list(self._orders(frame, [target])) if target and pending is None else []
-                    return False, None, updated
+                    return False, None
                 changed = True
                 continue
             # The next order can slide into the same column before its total
@@ -96,17 +96,21 @@ class OrderBoard:
                 ):
                     if submitted:
                         continue
-                    return False, None, []
+                    return False, None
                 fresh = Order(item, amount[1])
                 if fresh not in pending or (order is not None and fresh != order):
                     if submitted:
                         break
-                    return False, None, []
+                    return False, None
                 order = fresh
             if original_icon is None:
                 original_icon = icon.copy()
-            self.task.click(*target.button, after_sleep=0.8)
+            # 在调用输入后端之前标记。异常可能发生在实际点击之后。
+            if ctx:
+                ctx.pending_review = self.task.tr("订单未全部确认交付，请核对看板和终端请求。")
+            self.task.click(*target.button)
             submitted = True
+            self.task.sleep(0.8)
             retry_at = self.task.active_time() + 0.6
         raise HomeReadError(f"Could not confirm order count (expected {remaining - 1})")
 
@@ -139,14 +143,14 @@ class OrderBoard:
         raise HomeReadError(f"Could not verify order row {row + 1} ({size} cards)")
 
     def _orders(self, frame, cards):
-        targets = [card for card in cards if card.tier > 1 and not card.ready]
+        targets = [card for card in cards if card.tier > 1]
         labels = recognize(self.task, [card.quantity(frame) for card in targets])
         for card, text in zip(targets, labels, strict=True):
             amount = ratio(text)
             if (
                 amount
                 and amount[0].isdecimal()
-                and int(amount[0]) < amount[1]
+                and (int(amount[0]) >= amount[1]) == card.ready
                 and (item := card.identify(frame, amount[1]))
             ):
                 yield Order(item, amount[1])
@@ -173,13 +177,13 @@ class OrderBoard:
         for offset in range(0, initial, 4):
             image, cards = self._row(offset // 4, min(4, initial - offset), previous_y)
             previous_y = cards[0].y
-            if pending is None:
+            if pending is None and not ordinary:
                 orders.extend(self._orders(image, cards))
+                continue
             for card in cards:
-                if not card.ready or (card.tier == 1 and (pending is not None or not ordinary)):
+                if not card.ready or (card.tier == 1) != (pending is None):
                     continue
-                delivered, order, updated = self._submit(card, remaining, pending)
-                orders.extend(updated)
+                delivered, order = self._submit(card, remaining, pending)
                 if not delivered:
                     continue
                 remaining -= 1
@@ -187,9 +191,24 @@ class OrderBoard:
                     pending.remove(order)
                     if on_delivery is not None:
                         on_delivery(order)
+                if ctx := vars(self.task).get("queue_context"):
+                    ctx.pending_review = ""
                 if on_submit is not None:
                     on_submit(initial - remaining)
                 if pending == []:
                     return BoardScan([], initial - remaining)
 
         return BoardScan(orders, initial - remaining)
+
+
+def consume_home_orders(task, inputs, confirm):
+    """Each observed one-card decrement commits precisely one original ingredient row."""
+    cards = {slot: Order(item, count) for slot, (item, count) in inputs.items()}
+
+    def delivered(card):
+        slot = next(key for key, value in cards.items() if value == card)
+        confirm([slot])
+        del cards[slot]
+        task.info_set(task.tr("已提交订单"), len(inputs) - len(cards))
+
+    OrderBoard(task).scan(planned=list(cards.values()), on_delivery=delivered)

@@ -33,6 +33,9 @@ def _load():
 
 BACKPACK_ITEMS, ORDER_DEMANDS = _load()
 
+PARTICLE_TAB = 10
+PARTICLE_IDS: frozenset[int] = frozenset(k for k, v in BACKPACK_ITEMS.items() if v.tab == PARTICLE_TAB)
+
 # Exact requests identify a real backpack stack, including its grade.
 # Equipment, construction and currencies use different ID namespaces.
 ITEM_RECIPES = {
@@ -48,7 +51,7 @@ for _recipe in ITEM_RECIPES.values():
         CRAFTS_BY_BUILDING[_building][_recipe.recipe_id] = _recipe
 
 # Negative keys are requests only. Never put them in a bag scan, a board
-# delivery or the recipe card index. -1 is reserved for elemental particles.
+# delivery or the recipe card index.
 TERMINAL_RECIPES = ITEM_RECIPES.copy()
 FOOD_PRIORITIES: dict[int, str] = {}
 for _recipe in RECIPES_BY_ID.values():
@@ -62,7 +65,7 @@ for _recipe in RECIPES_BY_ID.values():
 ITEM_BAG_CATEGORIES: tuple[tuple[str, tuple[int, ...]], ...] = (
     ("收藏品", (31,)),
     ("养成材料", (32,)),
-    ("素材", (33,)),
+    ("素材", (33, PARTICLE_TAB)),
     ("药剂", (34,)),
     ("料理", (203, 204, 206)),
 )
@@ -92,7 +95,3 @@ def item_tab(key: int) -> int:
 
 def item_rarity(key: int) -> int:
     return BACKPACK_ITEMS[output_ids(key)[0]].rarity
-
-
-def stock_count(stock, key: int) -> int:
-    return sum(stock.get(i, 0) for i in output_ids(key))
