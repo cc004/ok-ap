@@ -5,41 +5,28 @@ import time
 from copy import deepcopy
 from dataclasses import replace
 
-from ok import CannotFindException, FinishedException, TaskDisabledException, WaitFailedException
-from ok.task.exceptions import CaptureBusyException, CaptureException
-
 from src.account.store import account_key
-from src.core.base_mixin.map_mixin import MapLockedError, MapUnavailableError, WaypointLockedError
 from src.core.game_window import capture_manual_frame
 from src.core.local_meta import local_package
-from src.data.page import PageNotFoundError
-from src.home.orders.board import OrderBoard
-from src.home.reading import HomeReadError
-from src.home.scheduler import TerminalRunner
-from src.home.terminal import terminal_store
+from src.core.subroute_settings import runnable_subroutes, subroute_settings
+from src.data.page import Page
+from src.home.forge import ForgeTargetingOccupiedError
+from src.home.scheduler import run_once
+from src.home.terminal import HomeTerminal
+from src.image.bond_level_up import bond_level_up_visible
 from src.image.map_location import locate_player
-from src.interaction.mouse import InputFocusError
 from src.patrol import Patrol, PatrolPoint, PatrolScheduler
 from src.patrol.store import patrol_store
 from src.route.base_scheduler import RoutePause
-from src.route.navigation import RouteInputReleaseError, RouteNavigationError
-from src.route.store import route_store
+from src.route.store import Route, route_store
 from src.route.task import BaseRouteTask
 from src.super_queue.model import PRODUCTION, Plan
-from src.super_queue.scheduler import Defer, Done, Entry, Scheduler, State, Yield
+from src.super_queue.scheduler import Defer, Done, Scheduler, State
 from src.super_queue.store import TimingStore, load_selected_plan
-from src.tasks.account_session import resolve_ledger_accounts
-from src.tasks.queue_members import InvalidMember, MemberSession, ReviewRequired, registered
-
-_SCREEN_ERRORS = (
-    PageNotFoundError,
-    RouteNavigationError,
-    MapUnavailableError,
-    HomeReadError,
-    CannotFindException,
-    WaitFailedException,
-    TimeoutError,
-)
+from src.tasks.account_session import check_terminal_account
+from src.tasks.onetime.daily_task import DailyTask
+from src.tasks.queue_members import InvalidMember, MemberSession, ReviewRequired, registered, task_options
+from src.tasks.queue_recovery import MemberRecovery
 
 
 class SuperQueueTask(BaseRouteTask):
@@ -62,6 +49,7 @@ class SuperQueueTask(BaseRouteTask):
         self._capturing = False
         self._preparing_member = False
         self._queue = None
+        self._home_terminal: HomeTerminal | None = None
         self._timing: TimingStore | None = None
         self.snapshot: State | None = None
         self._tasks = {}
@@ -94,7 +82,7 @@ class SuperQueueTask(BaseRouteTask):
 
     def _inspect_frame(self, frame):
         # 归位时尚未开始移动，空帧交给页面循环跳过。路线运行时仍须立即中止。
-        if frame is None and self._preparing_member:
+        if frame is None and (self._preparing_member or (self.queue_context and self.queue_context.recovering)):
             return
         super()._inspect_frame(frame)
 
@@ -151,16 +139,30 @@ class SuperQueueTask(BaseRouteTask):
             raise RuntimeError("Queue not initialized")
         return self._queue
 
+    def _retry_storage(self, operation):
+        """只重试可重复的读写。时间记录落盘前不得执行该成员。"""
+        for attempt, _ in enumerate(self.loop(time_out=6, yield_frame=False)):
+            try:
+                return operation()
+            except OSError as exc:
+                if attempt >= 3:
+                    raise
+                self.logger.warning(f"Queue storage temporarily unavailable: {exc}")
+                self.executor.sleep(0.25 * 2**attempt)
+                self.executor.check_enabled()
+
     def _publish(self):
-        if self._timing:
-            self._timing.save(self.queue.state.history)
+        if timing := self._timing:
+            self._retry_storage(lambda: timing.save(self.queue.state.history))
         # Qt reads a separate copy while the executor continues scheduling.
         self.snapshot = deepcopy(self.queue.state)
         self.queue.dirty = False
 
     @property
-    def home_store(self):
-        return terminal_store
+    def home_terminal(self):
+        if self._home_terminal is None:
+            raise RuntimeError("No active queue plan")
+        return self._home_terminal
 
     def _member_tasks(self):
         if not any(m.kind == "task" for m in self.queue.members.values()):
@@ -179,28 +181,34 @@ class SuperQueueTask(BaseRouteTask):
         state = self.queue.state
         if not self._uses_home():
             return False
-        ledger = self.home_store.read()
+        snapshot = self.home_terminal.read()
         self.blocked.clear()
+        owners = {r.get("owner") for r in snapshot["requests"]}
+        work = bool(snapshot["requests"] or snapshot["batches"])
+        for key, member in self.queue.members.items():
+            if member.kind == "order" and f"queue/{state.plan.id}/{key}" in owners and key not in state.runs:
+                self.blocked.add(key)
+                if not member.schedule and state.history[key].result != "pending":
+                    self.queue.note(key, time.time(), "pending")
         for key, task in self._tasks.items():
-            m = self.queue.members[key]
-            if (
-                ((ledger.running or ledger.uncertain) and not m.target.endswith(".TestScreenshotTask"))
-                or (state.plan.production and ledger.deliver_after and getattr(task, "submits_home_orders", False))
-                or ((ledger.unsettled or state.runs.keys() - {m.id}) and self._multi_account(m, task))
+            member = self.queue.members[key]
+            if ((work or state.runs.keys() - {key}) and self._multi_account(member, task)) or (
+                "home.orders" in owners and self._selects_orders(member, task)
             ):
-                self.blocked.add(m.id)
-        if ledger.uncertain or (ledger.running and not ledger.slots):
-            self.blocked.add(PRODUCTION.id)
-            if state.plan.production:
-                raise ReviewRequired(self.tr("有批次尚未核实入包，请检查游戏后更新库存。"))
-        for req in ledger.pending:
-            if req.owner in self.queue.members and req.owner not in state.runs:
-                m = self.queue.members[req.owner]
-                if m.kind == "order":
-                    self.blocked.add(req.owner)
-                    if not m.schedule and state.history[req.owner].result != "pending":
-                        self.queue.note(req.owner, time.time(), "pending")
-        return bool(ledger.pending or ledger.slots or ledger.deliver_after)
+                self.blocked.add(key)
+        return state.plan.production and work
+
+    def _selects_orders(self, member, task):
+        if not isinstance(task, DailyTask):
+            return getattr(task, "submits_home_orders", False)
+        run = self.queue.state.runs.get(member.id)
+        if run and "daily" in run.checkpoint and task.home_order.switch_key not in run.checkpoint["daily"]["all"]:
+            return False
+        try:
+            options = task_options(task, member.options, self.queue.state.plan.account)
+            return options[task.home_order.switch_key]
+        except InvalidMember:
+            return False
 
     @staticmethod
     def _multi_account(member, task):
@@ -219,38 +227,54 @@ class SuperQueueTask(BaseRouteTask):
         self.blocked.clear()
         self.skip_id = ""
         self.wait_message = ""
-        if self._uses_home() and self.home_store.read().account != plan.account:
-            try:
-                with self.home_store.edit() as ledger:
-                    resolve_ledger_accounts(ledger)
-                    if ledger.account != plan.account:
-                        ledger.bind_empty(plan.account)
-            except ValueError as exc:
-                raise ReviewRequired(self.tr("请核对账号与家园终端的归属。")) from exc
+        self._home_terminal = HomeTerminal(plan.account)
         self._publish()
 
     def run(self):
         plan, self.pending_plan = self.pending_plan, None
         key, self.single_route_key = self.single_route_key, None
+        failure = None
         try:
             if key:
                 return self._single(key)
             if plan is None:
                 raise ValueError(self.tr("请从超级队列或家园终端启动。"))
-            self._load(plan)
+            self._retry_storage(lambda: self._load(plan))
             self._dispatch()
+        except BaseException as exc:
+            failure = exc
+            raise
         finally:
-            if self._queue is not None:
-                state = self.queue.state
-                for member_id in state.runs:
-                    self.queue.note(member_id, time.time(), "stopped")
-                state.runs.clear()
-                self._publish()
-            self._queue = None
-            self._timing = None
-            self._tasks.clear()
-            self.single_kind = ""
-            self.trial = False
+            try:
+                if self._queue is not None:
+                    self._finish_queue(failure)
+            finally:
+                self._queue = None
+                self._home_terminal = None
+                self._timing = None
+                self._tasks.clear()
+                self.single_kind = ""
+                self.trial = False
+
+    def _finish_queue(self, failure):
+        state = self.queue.state
+        reason = (str(failure) or type(failure).__name__) if failure is not None else ""
+        now = time.time()
+        for member_id, run in state.runs.items():
+            if self.trial and failure is None and run.phase == "retry":
+                # 试跑本轮已结束，未到重试时间的成员保留本次实际失败原因。
+                self.queue.note(member_id, now, "failed", state.history[member_id].detail)
+            else:
+                self.queue.note(member_id, now, "stopped", reason if run.phase == "running" else "")
+        state.runs.clear()
+        self.snapshot = deepcopy(state)
+        if self._timing:
+            try:
+                self._timing.save(state.history)
+            except Exception:
+                if failure is None:
+                    raise
+                self.logger.exception("Could not save timing while stopping queue")
 
     def _dispatch(self):
         queue = self.queue
@@ -260,7 +284,7 @@ class SuperQueueTask(BaseRouteTask):
             if self.paused or self.executor.paused:
                 self.executor.sleep(0.1)
                 continue
-            available = self._check_home()
+            available = self._retry_storage(self._check_home)
             if self.trial:
                 self.blocked.update(k for k, history in state.history.items() if history.end is not None)
             now = time.time()
@@ -295,72 +319,54 @@ class SuperQueueTask(BaseRouteTask):
         self.info_set(self.tr("轮次"), queue.state.cycle)
         self.info_set(self.tr("当前成员"), member.label or member.target)
         self._publish()
-        ctx = self.queue_context = MemberSession(self, queue, run)
-        check_popup = False
+        ctx = MemberSession(self, queue, run)
         try:
-            self.executor.check_enabled()
-            result = self._execute(ctx)
-            ctx.elapsed()
-            if self.skip_id == run.id and member != PRODUCTION:
-                result = Done("skipped")
-            queue.apply(run, result, time.time())
-        except (FinishedException, TaskDisabledException, RouteInputReleaseError, InputFocusError, ReviewRequired):
-            raise
-        except Exception as exc:
-            self.logger.exception(f"Queue member {member.id} failed")
-            permanent = isinstance(exc, (InvalidMember, FileNotFoundError, MapLockedError, WaypointLockedError))
-            check_popup = (
-                not permanent
-                and isinstance(exc, _SCREEN_ERRORS)
-                and member.kind != "order"
-                and getattr(self._tasks.get(member.id), "needs_frame", True)
-            )
-            queue.fail(
-                run,
-                time.time(),
-                exc,
-                retry=ctx.retry_allowed,
-                permanent=permanent,
-            )
+            MemberRecovery(ctx).execute()
         finally:
-            self.queue_context = None
             self.skip_id = ""
-        if check_popup:
-            self._recover_bond_level_up()
         self._publish()
         if member.pause_on_failure and queue.state.history[member.id].result == "failed":
             self.pause()
 
-    def _recover_bond_level_up(self):
-        # 成员已释放输入。只清除已识别的遮挡，保留原来的失败结果和重试策略。
-        try:
-            for frame in self.loop(time_out=3, raise_if_time_out=False):
-                if frame is None or self.is_loading_screen(frame):
-                    continue
-                if not self._handle_bond_level_up(frame):
-                    return
-        except (CaptureBusyException, CaptureException, RouteNavigationError, TimeoutError) as exc:
-            self.logger.warning(f"Cannot check for bond level-up after member failure: {exc}")
+    def _known_screen(self, frame):
+        if bond_level_up_visible(frame) or any(
+            self._ui_page_appear_in_frame(page, frame) for page in Page.iter_pages()
+        ):
+            return True
+        if self.queue_context:
+            return self.queue_context.panel_exit(self, frame) is not None
+        return self.map_panel_visible(frame)
 
     def _execute(self, ctx):
         m = ctx.member
         if m.kind == "order":
-            with terminal_store.edit() as state:
-                added = state.queue_order(
-                    m.id, int(m.target), m.options.get("quantity", 1), kiln=m.options.get("kiln", False)
-                )
-            return Done() if added else Done("pending")
+            self.home_terminal.add_request(
+                int(m.target),
+                m.options.get("quantity", 1),
+                owner=f"queue/{self.queue.state.plan.id}/{m.id}",
+                kiln=m.options.get("kiln", False),
+            )
+            return Done()
         if m.kind == "task":
             return ctx.task()
         if m == PRODUCTION:
             return self._produce(ctx)
         try:
             plan = (route_store if m.kind == "route" else patrol_store).load(m.target)
-            if not plan.runnable:
+            if isinstance(plan, (Route, Patrol)):
+                states = subroute_settings.enabled_states(m.kind, plan)
+                if not any(states):
+                    raise InvalidMember(self.tr("请先启用至少一条子路线。"))
+                if not runnable_subroutes(plan, states):
+                    raise InvalidMember(m.target)
+            elif not plan.runnable:
                 raise InvalidMember(m.target)
+        except InvalidMember:
+            raise
         except (KeyError, ValueError, OSError) as exc:
             raise InvalidMember(str(exc)) from exc
         self._prepare_member()
+        ctx.replay_checkpoint = None
         if m.kind == "route":
             self.run_route(plan)
         else:
@@ -368,48 +374,40 @@ class SuperQueueTask(BaseRouteTask):
         return ctx.result or Done()
 
     def _produce(self, ctx):
-        state = terminal_store.read()
         self._prepare_member()
-        if state.deliver_after and state.delivery <= state.stock and not state.running and not state.stale:
-            ctx.retry_allowed = False
-            # Disarm before clicking. Always reopen the board and verify each current card.
-            with terminal_store.edit() as current:
-                current.deliver_after = 0
-                current.stale = True
-
-            def acknowledge(order):
-                with terminal_store.edit() as current:
-                    current.confirm_delivery(order)
-
-            scan = OrderBoard(self).scan(planned=state.delivery_orders, on_delivery=acknowledge)
-            if scan.submitted != state.deliver_after or terminal_store.read().delivery:
-                raise ReviewRequired(self.tr("订单未全部确认交付，请核对看板和终端预留。"))
-            return Done()
-        visit = TerminalRunner(self, terminal_store).advance(
-            threshold=ctx.queue.state.plan.threshold,
-            should_yield=ctx.should_yield,
-        )
-        if visit.blocked or (not visit.progressed and not visit.check_at and state.deliver_after):
-            # Gathering and harvest can change the backpack without updating the ledger.
-            # Recheck once after backoff, unless another member already supplied a fresh scan.
-            with terminal_store.edit() as current:
-                if current.deliver_after and not current.stale and current.delivery <= current.stock:
-                    # The new scan satisfied the reservation. Leave it valid for the board visit.
-                    return Done()
-                if not current.running and not current.uncertain:
-                    current.stale = True
-            ctx.queue.state.history[PRODUCTION.id].blocked_until = time.time() + 60
-            return Done("materials")
-        if visit.check_at:
-            pending = terminal_store.read().slots
-            slots = {"observed": [r.observed for r in pending]}
-            if ctx.entry == Entry.WAKE and slots["observed"] == ctx.checkpoint.get("observed"):
-                slots["stalls"] = ctx.checkpoint.get("stalls", 0) + 1
-                if slots["stalls"] >= 6:
-                    raise InvalidMember(self.tr("成员长时间没有进展。"))
-            if visit.yielded:
+        check_terminal_account(self, self.home_terminal)
+        scanned = set()
+        wake_at = 0
+        for _ in self.loop(time_out=math.inf, yield_frame=False):
+            self.executor.check_enabled()
+            delay = wake_at - time.time()
+            if delay > 0:
                 if self.skip_id == ctx.run.id:
-                    return Defer(max(time.time() + 5, visit.check_at), slots)
-                return Yield(slots)
-            return Defer(max(visit.check_at, time.time() + 1), slots)
-        return Done()
+                    return Defer(time.time() + 5, {})
+                self.sleep(min(delay, 1.0))
+                continue
+            ctx.replay_checkpoint = None
+            before = self.home_terminal.read()
+            try:
+                status, detail = run_once(self, self.home_terminal, scanned=scanned)
+            except ForgeTargetingOccupiedError as exc:
+                raise ReviewRequired(str(exc)) from exc
+            after = self.home_terminal.read()
+            if (after["requests"], after["batches"]) != (before["requests"], before["batches"]):
+                ctx.progress()
+            if status == "waiting":
+                if self.skip_id == ctx.run.id:
+                    return Defer(time.time() + 5, {})
+                if detail - time.time() > ctx.queue.state.plan.threshold:
+                    return Defer(detail, {})
+                wake_at = detail
+            elif status == "blocked":
+                reason, message = detail
+                if reason == "materials":
+                    ctx.queue.state.history[PRODUCTION.id].blocked_until = time.time() + 60
+                    return Done("materials")
+                raise RuntimeError(message)
+            elif status == "done":
+                return Done()
+            else:
+                raise ValueError(status)
