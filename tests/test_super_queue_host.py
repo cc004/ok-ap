@@ -15,6 +15,7 @@ import numpy as np
 from ok import Box, TaskDisabledException, WaitFailedException, og
 from ok.core.start_controller import StartController
 from ok.feature.FeatureSet import FeatureSet
+from ok.task.exceptions import CaptureBusyException, CaptureException, FinishedException
 from ok.ui.qt.kit.theme import Theme, theme
 from ok.ui.qt.tasks.ScheduleTaskTab import CreateScheduleTaskDialog, ScheduleTaskTab
 from PySide6.QtCore import QEvent, QPoint, Qt
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import QApplication, QListView
 from src.account import store as accounts
 from src.config import config
 from src.core.base_game_task import BaseGameTask
+from src.core.base_mixin.runtime_mixin import FocusRecoveryFailed
 from src.core.user_data import queue_selection_file
 from src.data.feature_list import FeatureList
 from src.data.home_orders import FOOD_PRIORITIES, ITEM_RECIPES
@@ -31,11 +33,21 @@ from src.data.page import Page, PageNotFoundError
 from src.gui.account_config_tab import AccountConfigTab
 from src.gui.home_item_grid import SearchableChoiceBox
 from src.gui.super_queue_tab import MemberDialog, SuperQueueTab
-from src.home.orders.board import BoardScan
-from src.home.planner import Order
-from src.home.terminal import Rule, Slot, TerminalStore, terminal_store
+from src.home.forge import ForgeTargetingOccupiedError
+from src.home.terminal import HomeTerminal, VirtualRecipe
+from src.interaction.game_interaction import GameInteraction
+from src.interaction.key import InputReleaseError
+from src.interaction.mouse import InputFocusError
+from src.route.collect_scheduler import CollectScheduler
 from src.route.default_scheduler import DefaultScheduler, PointResult
-from src.route.navigation import RouteInputReleaseError, RouteNavigationError, RoutePathBlocked
+from src.route.navigation import (
+    RouteFocusError,
+    RouteInputReleaseError,
+    RouteKeys,
+    RouteNavigationError,
+    RoutePathBlocked,
+)
+from src.route.task import RecordingControl
 from src.super_queue.model import PRODUCTION, Member, Plan, Schedule
 from src.super_queue.scheduler import Defer, Done, Entry, Yield
 from src.super_queue.store import TimingStore, legacy_plans, load_plan, save_plan
@@ -68,13 +80,13 @@ class QueueFixture(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.timing = self.root / "timing.json"
         self.enterContext(patch("src.super_queue.store.QUEUE_TIMING_FILE", self.timing))
-        self.home = TerminalStore(self.root / "home.json")
+        self.enterContext(patch("src.home.terminal.HOME_TERMINAL_FILE", self.root / "home.json"))
+        self.enterContext(patch("src.tasks.onetime.home_inventory_task.HOME_RULES_FILE", self.root / "rules.json"))
+        self.home = HomeTerminal("")
         self.enterContext(patch.object(accounts, "_STORE_PATH", str(self.root / "accounts.json")))
         self.enterContext(patch.object(accounts, "_LEGACY_STORE_PATH", str(self.root / "legacy.json")))
         self.enterContext(patch.object(accounts, "_CACHE_MTIME", accounts._UNSET))
         self.enterContext(patch.object(accounts, "_CACHE_DATA", accounts._new_store()))
-        self.enterContext(patch("src.tasks.onetime.super_queue_task.terminal_store", self.home))
-        self.enterContext(patch("src.gui.super_queue_tab.terminal_store", self.home))
         self.executor = Mock(current_task=None, current_job=None, exclusive_owner=None, paused=False, pause_start=None)
         self.executor.device_manager.config = {"preferred": "pc"}
         self.executor.trigger_tasks = []
@@ -87,6 +99,541 @@ class QueueFixture(unittest.TestCase):
         self.executor.onetime_tasks = [self.host, self.child, self.production]
         self.executor.get_task_by_class.side_effect = {type(t): t for t in self.executor.onetime_tasks}.__getitem__
         self.member = Member("task", next(iter(registered(self.executor))), options={"count": 4})
+
+
+class FocusRecoveryCase(QueueFixture):
+    def setUp(self):
+        super().setUp()
+        self.now = 0.0
+        self.host.active_time = lambda: self.now
+        self.executor.sleep.side_effect = self.advance
+        self.window = self.executor.device_manager.hwnd_window = SimpleNamespace(hwnd=42)
+        self.executor.exit_event = Event()
+        self.device = self.executor.interaction = Mock(
+            spec=GameInteraction, hwnd_window=self.window, has_held_inputs=False
+        )
+        self.focus = self.enterContext(patch("src.core.base_mixin.runtime_mixin.ensure_foreground", return_value=True))
+        self.lost = InputFocusError("lost", hwnd=42)
+        self.loading = object()
+        self.host.is_loading_screen = lambda frame: frame is self.loading
+        self.host._known_screen = Mock(side_effect=lambda frame: frame == "hud")
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def start(self, member):
+        self.host._load(Plan((member,), production=False))
+        return self.host.queue.acquire(member.id, time.time())
+
+    def test_drag_releases_before_reactivation_and_reprojects_after_partial_movement(self):
+        events = []
+        self.host.move = Mock()
+        self.enterContext(patch("src.core.base_mixin.map_mixin.require_foreground"))
+        self.enterContext(
+            patch("src.core.base_mixin.map_mixin.click_down", side_effect=lambda *_: events.append("down"))
+        )
+        self.enterContext(patch("src.core.base_mixin.map_mixin.click_up", side_effect=lambda *_: events.append("up")))
+        drag = self.enterContext(patch("src.core.base_mixin.map_mixin.smooth_drag"))
+        self.focus.side_effect = lambda hwnd, activate: events.append("activate" if activate else "verify") or True
+        point = SimpleNamespace(pixel=(0, 0))
+
+        def screen(x, y):
+            return SimpleNamespace(shape=(1080, 1920, 3), map_to_screen=lambda *_: (x, y), scale=1)
+
+        unknown = object()
+        locate = self.enterContext(patch("src.core.base_mixin.map_mixin.locate_map_view"))
+        locate.side_effect = lambda frame, area: None if frame is unknown else frame
+        target = screen(1000, 540)
+        for current in (target, screen(970, 1080)):
+            with self.subTest(already_visible=current is target):
+                events.clear()
+                drag.reset_mock()
+                drag.side_effect = [self.lost, None]
+                self.executor.next_frame.side_effect = [
+                    screen(2200, 540),
+                    None,
+                    self.loading,
+                    unknown,
+                    current,
+                    unknown,
+                    current,
+                    target,
+                ]
+                self.assertEqual(self.host._reveal_waypoint(object(), point), (1000, 540))
+                self.assertEqual(events[:4], ["down", "up", "activate", "activate"])
+                self.assertEqual(events.count("verify"), 1)
+                if current is target:
+                    self.assertEqual(drag.call_count, 1)
+                else:
+                    self.assertEqual(events[-2:], ["down", "up"])
+                    first, second = drag.call_args_list
+                    self.assertNotEqual(first.args[2], second.args[2])
+                    _, (x, y), end = second.args
+                    self.assertEqual(end, (x - 10, y - 324))
+
+    def test_safe_member_rechecks_focus_after_capture_and_reenters_same_run_once(self):
+        run = self.start(self.member)
+        events = []
+        self.child.queue_replay_safe = True
+        self.device.release_inputs.side_effect = lambda: events.append("released")
+        self.focus.side_effect = [False, False, True, False, True, True]
+        self.executor.next_frame.side_effect = ["hud", "hud"]
+
+        def execute():
+            events.append(self.child.queue_context.run)
+            if len(events) == 1:
+                raise self.lost
+
+        self.child.run.side_effect = execute
+        self.host._run_member(run)
+        self.assertEqual(events, [run, "released", run])
+        self.assertEqual(self.child.ensure_main.call_count, 2)
+        self.assertEqual(self.host._known_screen.call_count, 2)
+        self.assertEqual(self.host.queue.state.history[self.member.id].result, "done")
+        self.assertEqual(run.attempts, 0)
+        self.assertIsNone(self.host.queue_context)
+
+    def test_route_resumes_at_interrupted_subroute_only_when_replay_is_allowed(self):
+        starts = []
+        host = self.host
+        self.executor.next_frame.return_value = "hud"
+
+        class Demo(DefaultScheduler):
+            def begin_subroute(self, subroute, lap=1):
+                starts.append(subroute)
+                if starts == [0, 1]:
+                    raise InputFocusError("lost", hwnd=42)
+
+            def go_to_point(self, index, **kwargs):
+                pass
+
+        host.run_route = lambda route: Demo(host, route).run()
+        with (
+            patch("src.tasks.onetime.super_queue_task.route_store") as store,
+            patch("src.route.default_scheduler._route_subroutes") as subs,
+        ):
+            store.load.return_value = SimpleNamespace(runnable=True)
+            subs.return_value = [SimpleNamespace(points=[0]), SimpleNamespace(points=[1])]
+            run = self.start(Member("route", "demo"))
+            host._run_member(run)
+            self.assertEqual(host.queue.state.history[run.member_id].result, "failed")
+            self.assertTrue(self.focus.called)
+            self.assertEqual(starts, [0, 1])
+            starts.clear()
+            Demo.retry_blocked = True
+            run = self.start(Member("route", "demo"))
+            host._run_member(run)
+            self.assertEqual(starts, [0, 1, 1])
+            self.assertEqual(host.queue.state.history[run.member_id].result, "done")
+
+    def test_ambiguous_start_cannot_be_replayed(self):
+        self.host._load(Plan())
+        with patch(
+            "src.tasks.onetime.super_queue_task.run_once", return_value=("blocked", ("start", "unconfirmed"))
+        ) as run:
+            self.host._run_member(self.host.queue.acquire(PRODUCTION.id, time.time()))
+        run.assert_called_once()
+        self.assertFalse(self.home.read()["batches"])
+        self.assertFalse(self.host.queue.state.runs)
+
+    def test_exhausted_map_recovery_uses_fresh_screen_before_member_retry(self):
+        self.child.queue_replay_safe = True
+        self.child._pan_map = Mock(side_effect=[self.lost] * 3)
+        self.child.is_loading_screen = Mock(return_value=False)
+        frame = SimpleNamespace(shape=(1080, 1920, 3))
+        self.executor.next_frame.side_effect = [frame] * 5 + ["hud", frame]
+        view = SimpleNamespace(map_to_screen=lambda *_: (2000, 540), scale=1)
+        visible = SimpleNamespace(map_to_screen=lambda *_: (850, 540), scale=1)
+        self.child.run.side_effect = lambda: self.child._reveal_waypoint(object(), SimpleNamespace(pixel=(0, 0)))
+        with patch("src.core.base_mixin.map_mixin.locate_map_view", side_effect=[view] * 5 + [visible]):
+            self.host._run_member(self.start(self.member))
+        self.assertEqual(self.child._pan_map.call_count, 3)
+        self.host._known_screen.assert_called_once_with("hud")
+        self.assertEqual(self.child.run.call_count, 2)
+        self.assertEqual(self.host.queue.state.history[self.member.id].result, "done")
+
+    def test_position_read_after_interrupted_drag_rechecks_two_fresh_observations(self):
+        frame = np.zeros((108, 192, 3), np.uint8)
+        self.executor.next_frame.return_value = frame
+        self.host._pan_map = Mock(side_effect=self.lost)
+        self.host._map_text = Mock(return_value=[object()])
+        position = SimpleNamespace(area_id=1, x=2, z=3, heading_deg=4)
+
+        def read(*args, **kwargs):
+            self.advance(4)
+            return None if not self.host._pan_map.called else position
+
+        with (
+            patch("src.core.base_mixin.map_mixin.locate_map_view", return_value=True),
+            patch("src.core.base_mixin.map_mixin.locate_player", side_effect=read) as locate,
+        ):
+            self.assertIs(self.host._read_map_position(), position)
+        self.host._pan_map.assert_called_once()
+        self.assertEqual([c.kwargs["recentered"] for c in locate.call_args_list], [True, False, False])
+
+    def test_pause_before_recovery_does_not_activate_and_cancellation_wins(self):
+        self.host._paused = True
+        self.executor.sleep.side_effect = TaskDisabledException()
+        with self.assertRaises(TaskDisabledException):
+            self.host.recover_input_focus(self.lost, self.host._known_screen)
+        self.focus.assert_not_called()
+
+    def test_unavailable_focus_or_unknown_screen_stops_queue_without_second_member(self):
+        self.child.ensure_main.side_effect = self.lost
+        for focused in (False, True):
+            with self.subTest(focused=focused):
+                self.focus.return_value = focused
+                self.executor.next_frame.return_value = "unknown"
+                self.host.trial = True
+                self.host.pending_plan = Plan((self.member, Member("task", self.member.target)), production=False)
+                start = self.now
+                with self.assertRaises(FocusRecoveryFailed):
+                    self.host.run()
+                self.assertAlmostEqual(self.now - start, self.host.start_ensure_main_timeout, delta=0.11)
+                self.assertFalse(self.host._recovering_focus)
+                self.assertIsNone(self.host.queue_context)
+                self.assertEqual(self.host.snapshot.history[self.member.id].result, "stopped")
+                self.child.run.assert_not_called()
+        self.assertEqual(self.child.ensure_main.call_count, 2)
+
+    def test_target_change_during_capture_cancels_recovery(self):
+        run = self.start(self.member)
+        self.child.ensure_main.side_effect = self.lost
+
+        def capture():
+            self.window.hwnd = 99
+            return "hud"
+
+        self.executor.next_frame.side_effect = capture
+        with self.assertRaises(FocusRecoveryFailed):
+            self.host._run_member(run)
+        self.focus.assert_called_once_with(42, activate=True)
+        self.child.run.assert_not_called()
+
+    def test_failed_activation_before_map_drag_never_presses_mouse_or_reuses_coordinates(self):
+        point = SimpleNamespace(pixel=(0, 0))
+        frame = SimpleNamespace(shape=(1080, 1920, 3))
+        outside = SimpleNamespace(map_to_screen=lambda *_: (2200, 540))
+        inside = SimpleNamespace(map_to_screen=lambda *_: (1150, 550))
+        self.executor.next_frame.return_value = frame
+        with (
+            patch("src.core.base_mixin.map_mixin.locate_map_view", side_effect=[outside, inside, inside]),
+            patch("src.core.base_mixin.map_mixin.require_foreground", side_effect=self.lost),
+            patch("src.core.base_mixin.map_mixin.click_down") as down,
+        ):
+            self.assertEqual(self.host._reveal_waypoint(object(), point), (1150, 550))
+        down.assert_not_called()
+        self.device.move.assert_not_called()
+
+    def test_repeated_loss_after_restart_uses_backoff_and_allows_another_member(self):
+        run = self.start(self.member)
+        self.executor.next_frame.return_value = "hud"
+        self.child.ensure_main.side_effect = self.lost
+        self.host._run_member(run)
+        self.assertEqual(self.child.ensure_main.call_count, 2)
+        self.assertEqual(self.device.release_inputs.call_count, 2)
+        self.assertEqual((run.phase, run.attempts), ("retry", 1))
+        self.assertEqual(self.host._known_screen.call_count, 2)
+        self.assertIsNone(self.host.queue.select(run.due - 1))
+        self.assertEqual(self.host.queue.select(run.due), self.member.id)
+
+    def test_missing_target_release_error_and_cancellation_never_restart(self):
+        for error in (InputFocusError(), InputReleaseError(), FinishedException(), TaskDisabledException()):
+            with self.subTest(error=error):
+                self.child.run.reset_mock()
+                self.child.run.side_effect = error
+                self.child.queue_replay_safe = True
+                with self.assertRaises(type(error)):
+                    self.host._run_member(self.start(self.member))
+                self.child.run.assert_called_once()
+                self.focus.assert_not_called()
+
+    def test_non_replayable_failure_does_not_stop_the_next_member(self):
+        second = Member("task", self.member.target)
+        self.child.run.side_effect = [self.lost, None]
+        self.executor.next_frame.side_effect = [None, self.loading, "unknown", "hud"]
+        self.host.trial = True
+        self.host.pending_plan = Plan((self.member, second), production=False)
+        self.host.run()
+        self.assertEqual(self.child.run.call_count, 2)
+        self.assertEqual(self.host.snapshot.history[self.member.id].result, "failed")
+        self.assertEqual(self.host.snapshot.history[second.id].result, "done")
+        self.assertEqual(self.executor.next_frame.call_count, 4)
+
+    def test_pointer_mismatch_only_passively_verifies_before_fresh_entry(self):
+        self.child.ensure_main.side_effect = [InputFocusError("pointer", hwnd=42, activate=False), None]
+        self.executor.next_frame.side_effect = ["unknown", "hud"]
+        self.host._run_member(self.start(self.member))
+        self.assertEqual(self.focus.call_count, 3)
+        self.assertTrue(all(not c.kwargs["activate"] for c in self.focus.call_args_list))
+        self.child.run.assert_called_once()
+
+    def test_stall_cannot_allow_handoff_while_the_game_is_unfocused(self):
+        self.host.trial = True
+        self.host.start_ensure_main_timeout = 6
+        self.host.pending_plan = Plan(
+            (replace(self.member, stall_timeout=1), Member("task", self.member.target)), production=False
+        )
+        self.child.ensure_main.side_effect = self.lost
+        self.focus.return_value = False
+        with self.assertRaises(FocusRecoveryFailed):
+            self.host.run()
+        self.assertEqual(self.now, 6)
+        self.child.ensure_main.assert_called_once()
+        self.assertEqual(self.host.snapshot.history[self.member.id].result, "stopped")
+        self.child.run.assert_not_called()
+
+    def test_stall_during_recovery_is_counted_after_focus_is_verified(self):
+        self.child.ensure_main.side_effect = self.lost
+        self.focus.side_effect = lambda hwnd, activate: self.now > 4
+        self.executor.next_frame.return_value = "hud"
+        run = self.start(replace(self.member, stall_timeout=1, retries=0))
+        self.host._run_member(run)
+        self.assertGreater(run.active, 4)
+        self.child.ensure_main.assert_called_once()
+        self.host._known_screen.assert_called_once_with("hud")
+        self.assertIn("没有进展", self.host.queue.state.history[self.member.id].detail)
+
+    def test_focus_lost_in_popup_cleanup_does_not_replay_failed_task(self):
+        self.child.run.side_effect = TimeoutError("original")
+        self.executor.next_frame.side_effect = ["popup", "hud", "other"]
+        self.host._handle_bond_level_up = Mock(side_effect=[self.lost, False])
+        self.host._run_member(self.start(self.member))
+        self.assertEqual([c.args[0] for c in self.host._handle_bond_level_up.call_args_list], ["popup", "other"])
+        self.host._known_screen.assert_called_once_with("hud")
+        self.child.run.assert_called_once()
+        self.assertEqual(self.host.queue.state.history[self.member.id].detail, "original")
+
+    def test_trial_end_keeps_failure_detail_for_an_unfinished_retry(self):
+        second = Member("task", self.member.target)
+        self.child.ensure_main.side_effect = [PageNotFoundError("original"), None]
+        self.executor.next_frame.side_effect = ["popup", "hud", "hud"]
+        self.host._handle_bond_level_up = Mock(side_effect=[self.lost, False])
+        self.host.trial = True
+        self.host.pending_plan = Plan((self.member, second), production=False)
+        self.host.run()
+        history = self.host.snapshot.history
+        self.assertEqual((history[self.member.id].result, history[self.member.id].detail), ("failed", "original"))
+        self.assertEqual(history[second.id].result, "done")
+        self.child.run.assert_called_once()
+        self.assertFalse(self.host.snapshot.runs)
+
+    def test_route_refusal_uses_same_recovery_even_if_capture_stalls(self):
+        self.child.ensure_main.side_effect = [RouteFocusError("refused"), None]
+        self.executor.next_frame.side_effect = [CaptureBusyException(), TimeoutError(), CaptureException(), "hud"]
+        self.host._run_member(self.start(self.member))
+        self.assertEqual(self.executor.next_frame.call_count, 4)
+        self.child.run.assert_called_once()
+
+    def test_local_map_timeout_can_escalate_to_a_different_page(self):
+        self.child.queue_replay_safe = True
+        self.child.is_loading_screen = self.host.is_loading_screen
+        self.executor.next_frame.return_value = "hud"
+
+        def work():
+            if self.child.run.call_count == 1:
+                self.child.recover_input_focus(self.lost, lambda frame: False)
+
+        self.child.run.side_effect = work
+        self.host._run_member(self.start(self.member))
+        self.assertGreaterEqual(self.now, self.child.FOCUS_RECOVERY_TIMEOUT)
+        self.host._known_screen.assert_called_once_with("hud")
+        self.assertEqual(self.child.run.call_count, 2)
+        self.assertFalse(self.child._recovering_focus)
+
+    def test_recognizer_failure_does_not_bypass_verification(self):
+        self.child.queue_replay_safe = True
+        self.child.is_loading_screen = self.host.is_loading_screen
+        self.executor.next_frame.return_value = "hud"
+        self.host._known_screen.side_effect = [ValueError("resize"), False, True]
+
+        def work():
+            if self.child.run.call_count == 1:
+                self.child.recover_input_focus(self.lost, Mock(side_effect=ValueError("registration")))
+
+        self.child.run.side_effect = work
+        self.host._run_member(self.start(self.member))
+        self.assertEqual(self.host._known_screen.call_count, 3)
+        self.assertEqual(self.child.run.call_count, 2)
+
+    def test_unconfirmed_submission_prevents_every_handoff_including_skip(self):
+        for error in (self.lost, TimeoutError("missing receipt"), None):
+            with self.subTest(error=error):
+
+                def submit(error=error):
+                    ctx = self.child.queue_context
+                    ctx.pending_review = "missing receipt"
+                    self.host.skip_id = ctx.run.id
+                    if error:
+                        raise error
+
+                self.child.run.side_effect = submit
+                self.host.trial = True
+                self.host.pending_plan = Plan((self.member, Member("task", self.member.target)), production=False)
+                with self.assertRaisesRegex(ReviewRequired, "missing receipt"):
+                    self.host.run()
+                self.assertEqual(self.host.snapshot.history[self.member.id].detail, "missing receipt")
+                self.child.run.assert_called_once()
+                self.child.run.reset_mock()
+        self.focus.assert_not_called()
+        self.executor.next_frame.assert_not_called()
+
+    def test_partial_delivery_cannot_be_replayed_on_focus_loss(self):
+        self.host._load(Plan())
+
+        def incomplete(*args, **kwargs):
+            self.host.queue_context.pending_review = "verify delivery"
+            raise InputFocusError("focus lost", hwnd=1)
+
+        with (
+            patch("src.tasks.onetime.super_queue_task.run_once", side_effect=incomplete) as run,
+            self.assertRaises(ReviewRequired),
+        ):
+            self.host._run_member(self.host.queue.acquire(PRODUCTION.id, time.time()))
+        run.assert_called_once()
+
+    def test_map_release_failure_wins_over_focus_and_keeps_the_queue_stopped(self):
+        self.host.move = Mock()
+        self.child.run.side_effect = lambda: self.host._pan_map(1920, 1080, 500, 0)
+        with (
+            patch("src.core.base_mixin.map_mixin.require_foreground"),
+            patch("src.core.base_mixin.map_mixin.click_down"),
+            patch("src.core.base_mixin.map_mixin.smooth_drag", side_effect=self.lost),
+            patch("src.core.base_mixin.map_mixin.click_up", side_effect=OSError("release failed")),
+            self.assertRaises(InputReleaseError),
+        ):
+            self.host._run_member(self.start(self.member))
+        self.focus.assert_not_called()
+        self.executor.next_frame.assert_not_called()
+
+    def test_cleanup_failure_stops_before_any_focus_or_screen_check(self):
+        self.child.run.side_effect = self.lost
+        self.device.release_inputs.side_effect = InputReleaseError("stuck w")
+        with self.assertRaises(InputReleaseError):
+            self.host._run_member(self.start(self.member))
+        self.focus.assert_not_called()
+        self.executor.next_frame.assert_not_called()
+        self.assertIsNone(self.host.queue_context)
+
+    def test_explicit_pause_on_failure_and_skip_survive_focus_recovery(self):
+        self.host.pause = Mock()
+        self.executor.next_frame.return_value = "hud"
+        self.child.run.side_effect = self.lost
+        self.host._run_member(self.start(replace(self.member, pause_on_failure=True)))
+        self.host.pause.assert_called_once()
+        self.child.queue_replay_safe = True
+        run = self.start(self.member)
+        self.host.skip_id = run.id
+        self.host._run_member(run)
+        self.assertEqual(self.child.run.call_count, 2)
+        self.assertEqual(self.host.queue.state.history[self.member.id].result, "skipped")
+        self.assertEqual(self.host._known_screen.call_count, 2)
+
+    def test_cancellation_propagates_during_recovery(self):
+        self.focus.return_value = False
+        self.executor.sleep.side_effect = TaskDisabledException()
+        self.child.ensure_main.side_effect = self.lost
+        with self.assertRaises(TaskDisabledException):
+            self.host._run_member(self.start(self.member))
+        self.assertFalse(self.host._recovering_focus)
+        self.child.run.assert_not_called()
+
+    def test_local_recovery_never_activates_editor_child_or_cloud_window(self):
+        for target, attr, value in (
+            (self.executor, "current_job", object()),
+            (self.window, "is_child_session", True),
+            (self.executor, "interaction", Mock()),
+        ):
+            with patch.object(target, attr, value, create=True), self.assertRaises(InputFocusError):
+                self.host.recover_input_focus(self.lost, self.host._known_screen)
+        self.focus.assert_not_called()
+
+    def test_pausing_route_waits_without_focus_error_and_resumes_when_refocused(self):
+        fg = [42]
+        self.device.hold_route_key = None
+        self.device.send_key_down.return_value = True
+        self.device.send_key_up.return_value = None
+        self.host.active_and_send_mouse_delta = Mock(return_value=True)
+        with (
+            patch("src.route.navigation.win32gui.GetForegroundWindow", side_effect=lambda: fg[0]),
+            patch("src.interaction.mouse.win32gui.GetForegroundWindow", side_effect=lambda: fg[0]),
+            RouteKeys(self.device, self.host._can_drive, on_blocked=self.host._handle_drive_blocked) as keys,
+        ):
+            keys.set("w")
+            self.assertEqual(keys.held, {"w"})
+            # 模拟点击队列 GUI 暂停按钮：应用窗口抢占前台且任务进入暂停。
+            fg[0] = 99
+            self.host._paused = True
+            keys.set("w")
+            self.assertFalse(keys.held)
+            self.assertFalse(self.host._route_turn(80, 0))
+            self.executor.sleep.assert_called_with(0.1)
+
+            def resume(_seconds):
+                fg[0] = 42
+                self.host._paused = False
+
+            self.executor.sleep.side_effect = resume
+            CollectScheduler(self.host, None)._require_focus()
+            self.assertTrue(self.host._can_drive())
+            keys.set("w")
+            self.assertEqual(keys.held, {"w"})
+        self.host.active_and_send_mouse_delta.assert_not_called()
+
+    def test_cancelling_route_preview_or_stopping_task_raises_disabled_instead_of_focus_error(self):
+        self.device.hold_route_key = None
+        self.device.send_key_down.return_value = True
+        self.device.send_key_up.return_value = None
+        self.host.active_and_send_mouse_delta = Mock(return_value=True)
+        with (
+            patch("src.route.navigation.win32gui.GetForegroundWindow", return_value=99),
+            patch("src.interaction.mouse.win32gui.GetForegroundWindow", return_value=99),
+        ):
+            control = RecordingControl()
+            control.cancel.set()
+            self.host._control = control
+            self.executor.current_job = SimpleNamespace(cancel_requested=True, ignore_pause=True, owner=None)
+            with (
+                RouteKeys(self.device, self.host._can_drive, on_blocked=self.host._handle_drive_blocked) as keys,
+                self.assertRaises(TaskDisabledException),
+            ):
+                keys.set("w")
+            with self.assertRaises(TaskDisabledException):
+                self.host._route_turn(80, 0)
+
+            self.host._control = None
+            self.executor.current_job = None
+            self.executor.current_task = self.host
+            self.host._enabled = False
+            with (
+                RouteKeys(self.device, self.host._can_drive, on_blocked=self.host._handle_drive_blocked) as keys,
+                self.assertRaises(TaskDisabledException),
+            ):
+                keys.set("w")
+            with self.assertRaises(TaskDisabledException):
+                self.host._route_turn(80, 0)
+
+    def test_route_drive_reports_focus_error_including_missing_hwnd(self):
+        self.device.hold_route_key = None
+        self.host.active_and_send_mouse_delta = Mock(return_value=True)
+        with (
+            patch("src.route.navigation.win32gui.GetForegroundWindow", return_value=99),
+            patch("src.interaction.mouse.win32gui.GetForegroundWindow", return_value=99),
+        ):
+            with (
+                RouteKeys(self.device, self.host._can_drive, on_blocked=self.host._handle_drive_blocked) as keys,
+                self.assertRaises(InputFocusError) as caught,
+            ):
+                keys.set("w")
+            self.assertEqual(caught.exception.hwnd, 42)
+            with self.assertRaises(InputFocusError) as caught:
+                self.host._route_turn(80, 0)
+            self.assertEqual(caught.exception.hwnd, 42)
+
+            self.executor.device_manager.hwnd_window = None
+            with self.assertRaises(InputFocusError) as caught:
+                self.host._route_turn(80, 0)
+            self.assertIsNone(caught.exception.hwnd)
 
 
 class QueueRecoveryCase(QueueFixture):
@@ -136,15 +683,41 @@ class QueueRecoveryCase(QueueFixture):
         self.executor.next_frame.side_effect = capture
         task.click = task.send_key = record
 
+    def test_focus_recovery_detects_real_hud_and_does_not_repeat_previous_back_action(self):
+        window = self.executor.device_manager.hwnd_window = SimpleNamespace(hwnd=42)
+        self.executor.interaction = Mock(spec=GameInteraction, hwnd_window=window, has_held_inputs=False)
+        self.host.map_panel_visible = Mock(return_value=False)
+        self.host.ocr = Mock(return_value=[])
+        self.host._load(Plan((self.member,), production=False))
+        self.replay(
+            self.child,
+            [
+                (0, self.detail),
+                (0.1, None),
+                (0.3, self.blank),
+                (0.6, self.main),
+                (0.7, self.main),
+                (1.8, self.main),
+                (2.3, self.main),
+            ],
+        )
+        self.child.send_key = Mock(side_effect=InputFocusError("lost", hwnd=42))
+        with patch("src.core.base_mixin.runtime_mixin.ensure_foreground", return_value=True):
+            self.host._run_member(self.host.queue.acquire(self.member.id, time.time()))
+        self.child.send_key.assert_called_once()
+        self.child.run.assert_called_once()
+        self.assertEqual(self.now, 2.3)
+        self.assertEqual(self.host.queue.state.history[self.member.id].result, "done")
+
     def test_production_retry_leaves_each_layer_and_waits_for_stable_hud(self):
         host = self.host
         host._load(Plan())
         q = host.queue
         run = q.acquire(PRODUCTION.id, time.time())
         self.executor.next_frame.return_value = self.detail
-        with patch("src.tasks.onetime.super_queue_task.TerminalRunner") as runner:
-            advance = runner.return_value.advance
-            advance.side_effect = [PageNotFoundError(), SimpleNamespace(blocked=False, progressed=True, check_at=None)]
+        with patch("src.tasks.onetime.super_queue_task.run_once") as advance:
+            advance.return_value = ("done", None)
+            host._prepare_member = Mock(side_effect=[PageNotFoundError(), None])
             host._run_member(run)
             self.assertEqual((run.phase, run.attempts), ("retry", 1))
             self.assertEqual(self.actions, [])
@@ -168,9 +741,10 @@ class QueueRecoveryCase(QueueFixture):
                     (5, self.main),
                 ],
             )
+            del host._prepare_member
             host._run_member(q.acquire(PRODUCTION.id, run.due))
         self.assertEqual(self.actions, [(at, "esc") for at in (0, 0.6, 1.2, 1.9, 2.5, 3.1)])
-        self.assertEqual((advance.call_count, self.now), (2, 5))
+        self.assertEqual((advance.call_count, self.now), (1, 5))
         self.assertEqual(q.state.history[PRODUCTION.id].result, "done")
         self.assertIsNone(host.queue_context)
         with self.assertRaises(RouteNavigationError):
@@ -344,54 +918,20 @@ class QueueRecoveryCase(QueueFixture):
 
 
 class HostCase(QueueFixture):
-    def test_standalone_switch_only_checks_actual_home_requests(self):
+    def test_standalone_switch_keeps_each_ledger(self):
+        self.home.add_request(ITEM, 1)
         daily = DailyTask(self.executor, self.app)
-        daily.config = {**daily.default_config, "多账户模式": True, "账号列表": "a\na", "生成汇总文件": False}
+        daily.config = {**daily.default_config, "多账户模式": True, "账号列表": "a\nb"}
         daily.login_flow = Mock(return_value=True)
-        daily.ensure_main = Mock()
-        daily.home_daily.run = Mock()
-        daily.screenshot = Mock()
-        with patch("src.tasks.account_session.terminal_store", self.home):
-            with self.home.edit() as state:
-                state.request(ITEM, 1)
-            with self.assertRaises(RuntimeError):
-                daily.run()
-            daily.login_flow.assert_not_called()
-            with self.home.edit() as state:
-                state.cancel_pending()
-            daily.run()
-            daily.login_flow.assert_called_once_with("a")
-            daily.home_daily.run.assert_called_once()
-            self.assertEqual(daily.current_account_id, "")
-            self.host._load(Plan())
-            self.assertTrue(self.home.read().stale)
+        from src.tasks.account_session import task_terminal
 
-    def test_daily_rechecks_new_requests_before_switching_to_the_next_account(self):
-        daily = DailyTask(self.executor, self.app)
-        daily.config = {
-            "多账户模式": True,
-            "账号列表": "a\nb",
-            "更新背包库存": True,
-            "家园每日": False,
-            "生成汇总文件": False,
-        }
-        daily.login_flow = Mock(return_value=True)
-        daily.ensure_main = Mock()
-        daily.screenshot = Mock()
-        inventory = HomeInventoryTask(self.executor, self.app)
-        inventory.config = {"自动开始制作": False}
-        self.executor.onetime_tasks.append(inventory)
-        with self.home.edit() as state:
-            state.rules[ITEM] = Rule(1, 1)
-        with (
-            patch.object(terminal_store, "path", self.home.path),
-            patch("src.home.scheduler.claim_home"),
-            patch("src.home.scheduler.HomeInventory.scan", return_value={}),
-            self.assertRaisesRegex(RuntimeError, "请先完成或取消家园待办"),
-        ):
-            daily.run()
-        daily.login_flow.assert_called_once_with("a")
-        self.assertEqual(self.home.read().pending[0].item, ITEM)
+        for _ in daily.iter_multi_account_context(1):
+            terminal = task_terminal(daily)
+            self.assertEqual(terminal.account, daily.current_account_id)
+            self.assertFalse(terminal.read()["requests"])
+            terminal.add_request(ITEM, 2)
+        self.assertEqual(daily.login_flow.call_count, 2)
+        self.assertEqual(self.home.read()["requests"][0]["quantity"], 1)
 
     def test_selection_checks_both_the_list_and_the_collapsed_account_field(self):
         task = DailyTask(self.executor, self.app)
@@ -417,95 +957,17 @@ class HostCase(QueueFixture):
         task.click_at_box.assert_called_with(FeatureList.login_in)
 
     def test_daily_does_not_use_another_accounts_terminal(self):
-        daily = DailyTask(self.executor, self.app)
-        daily.current_account_id = "second"
-        self.executor.onetime_tasks.extend(
-            [HomeOrderTask(self.executor, self.app), HomeInventoryTask(self.executor, self.app)]
-        )
-        with self.home.edit() as ledger:
-            ledger.account = "first"
-        with (
-            patch.object(terminal_store, "path", self.home.path),
-            patch("src.tasks.onetime.home_order_task.claim_home") as order_claim,
-            patch("src.home.scheduler.claim_home") as inventory_claim,
-        ):
-            for feature in (daily.home_order, daily.home_inventory):
-                with self.subTest(feature=feature.switch_key), self.assertRaisesRegex(RuntimeError, "终端的归属"):
-                    feature.run()
-            order_claim.assert_not_called()
-            inventory_claim.assert_not_called()
+        from src.tasks.account_session import task_terminal
 
-    def test_restarted_production_checks_pending_board_stock_before_spending_materials(self):
-        wood, board = 300000, 350000
-        card = Order(board, 70)
-        with self.home.edit() as ledger:
-            ledger.snapshot({wood: 6, board: 68})
-            ledger.order({board: 70}, kiln=False, followup=[card])
-        self.host._load(Plan(production=False))
-        self.assertFalse(self.home.read().stale)
-        self.host._load(Plan())
-        with (
-            patch("src.home.scheduler.claim_home") as claim,
-            patch("src.home.scheduler.HomeInventory.scan", return_value={wood: 6, board: 70}) as scan,
-            patch("src.home.scheduler.TerminalRunner._index", side_effect=AssertionError("premature production")),
-        ):
-            self.host._run_member(self.host.queue.acquire(PRODUCTION.id, time.time()))
-        claim.assert_called_once_with(self.host)
-        scan.assert_called_once_with()
-        self.assertTrue(self.home.read().ready_to_deliver)
-        self.assertEqual(self.home.read().delivery_orders, [card])
-
-    def test_rescan_that_covers_board_demand_preserves_fresh_snapshot(self):
-        card = Order(ITEM, 1)
-        with self.home.edit() as ledger:
-            ledger.snapshot({})
-            ledger.order({ITEM: 1}, kiln=False, followup=[card])
-            ledger.stale = True
-        self.host._load(Plan())
-        with (
-            patch("src.home.scheduler.claim_home"),
-            patch("src.home.scheduler.HomeInventory.scan", return_value={ITEM: 1}),
-        ):
-            self.host._run_member(self.host.queue.acquire(PRODUCTION.id, time.time()))
-        state = self.home.read()
-        self.assertFalse(state.stale)
-        self.assertFalse(state.pending)
-        self.assertEqual(state.delivery_orders, [card])
-        self.assertEqual(self.host.queue.state.history[PRODUCTION.id].blocked_until, 0)
-
-    def test_unowned_nonempty_ledger_never_changes_owner_on_launch(self):
-        for content in ("stock", "pending", "equipment", "rules"):
-            with self.subTest(content=content):
-                self.home.path.unlink(missing_ok=True)
-                with self.home.edit() as state:
-                    if content == "stock":
-                        state.snapshot({ITEM: 1})
-                    elif content == "pending":
-                        state.request(ITEM, 1)
-                    elif content == "equipment":
-                        state.request_equipment(50016, 1)
-                    elif content == "rules":
-                        state.rules[ITEM] = Rule(1, 1)
-                before = self.home.path.read_bytes()
-                with self.assertRaises(ReviewRequired):
-                    self.host._load(Plan(account="other"))
-                self.assertEqual(self.home.path.read_bytes(), before)
-
-    def test_registering_local_label_cannot_merge_conflicting_ledger_owners(self):
-        uid = accounts.resolve_account_id("first", create_if_missing=True)
-        with self.home.edit() as ledger:
-            ledger.account = "first"
-            ledger.rules[ITEM] = Rule(1, 2)
-            ledger.saved_rules[uid] = {ITEM: Rule(3, 4)}
-        before = self.home.path.read_bytes()
-        with self.assertRaises(ReviewRequired):
-            self.host._load(Plan(account="first"))
-        self.assertEqual(self.home.path.read_bytes(), before)
-        with self.home.edit() as ledger:
-            ledger.saved_rules.clear()
-        self.host._load(Plan(account="first"))
-        self.assertEqual(self.home.read().account, uid)
-        self.assertEqual(self.home.read().rules, {ITEM: Rule(1, 2)})
+        self.host._load(Plan(account="A"))
+        task = SimpleNamespace(queue_context=SimpleNamespace(host=self.host), current_account_id="B", tr=str)
+        with self.assertRaises(RuntimeError):
+            task_terminal(task)
+        task.current_account_id = ""
+        with self.assertRaises(RuntimeError):
+            task_terminal(task)
+        task.current_account_id = "A"
+        self.assertIs(task_terminal(task), self.host.home_terminal)
 
     def test_nested_account_config_is_scoped_to_executor_and_row(self):
         uid = accounts.resolve_account_id("first", create_if_missing=True)
@@ -537,7 +999,7 @@ class HostCase(QueueFixture):
         shop.run = lambda: seen.append((shop.current_account_id, shop._requested()))
         m = Member("task", "src.tasks.onetime.home_daily_task.HomeDailyTask", options={"自动买种子": True})
         self.host._load(Plan((m,), account="first", production=False))
-        self.assertEqual(self.home.read().account, uid)
+        self.assertEqual(self.host.home_terminal.account, uid)
         with patch("src.tasks.onetime.home_daily_task.claim_home"):
             self.host._run_member(self.host.queue.acquire(m.id, time.time()))
         self.assertEqual(seen, [(uid, False), (uid, ["派派种子"])])
@@ -554,15 +1016,14 @@ class HostCase(QueueFixture):
             accounts.set_account_task_overrides(
                 name, "DailyTask", {"家园每日": enabled, "每日收菜": False, "多账户模式": False}
             )
-        with self.home.edit() as ledger:
-            ledger.account = accounts.account_key("plan")
-            ledger.snapshot({ITEM: 9})
+        owned = HomeTerminal(accounts.account_key("plan"))
+        owned.apply_scan(0, {ITEM: 9}, 1)
         daily.ensure_main = Mock()
         daily.screenshot = Mock()
         daily.login_flow = Mock(side_effect=[True, True, False])
         seen = []
-        daily.home_daily.run = lambda: seen.append((daily.current_user, "home"))
-        daily.claim_daily.run = lambda: seen.append((daily.current_user, "claim"))
+        daily.home_daily.run = lambda **_: seen.append((daily.current_user, "home"))
+        daily.claim_daily.run = lambda **_: seen.append((daily.current_user, "claim"))
         member = Member(
             "task",
             "src.tasks.onetime.daily_task.DailyTask",
@@ -576,12 +1037,10 @@ class HostCase(QueueFixture):
         self.assertEqual(seen, [("a", "claim"), ("b", "home"), ("b", "claim")])
         self.assertIs(daily.config, original)
         self.assertEqual((daily.current_user, daily.current_account_id), ("", ""))
-        self.assertTrue(self.home.read().stale)
+        self.assertEqual(owned.read()["revision"], 1)
         self.host._load(plan)
         self.assertFalse(self.host.queue.state.runs)
-        with self.home.edit() as ledger:
-            ledger.snapshot({ITEM: 4})
-        self.assertEqual(self.home.read().stock[ITEM], 4)
+        self.assertEqual(self.host.home_terminal.read()["stock"][ITEM]["last_count"], 9)
 
     def test_multi_account_login_ends_only_the_current_dispatch(self):
         daily = DailyTask(self.executor, self.app)
@@ -601,25 +1060,17 @@ class HostCase(QueueFixture):
         self.host.run()
         self.child.run.assert_called_once()
 
-    def test_materials_backoff_rescans_once_and_sees_acquired_items(self):
-        with self.home.edit() as ledger:
-            ledger.snapshot({})
-            ledger.request(350000, 1)
+    def test_materials_backoff_retains_request_and_uses_fresh_scope(self):
+        self.home.add_request(ITEM, 1)
         self.host._load(Plan())
-        queue = self.host.queue
-        with (
-            patch("src.home.scheduler.claim_home"),
-            patch("src.home.scheduler.HomeInventory.scan", return_value={350000: 1}) as scan,
-        ):
-            self.host._run_member(queue.acquire(PRODUCTION.id, time.time()))
-            scan.assert_not_called()
-            due = queue.state.history[PRODUCTION.id].blocked_until
-            self.assertIsNone(queue.select(due - 0.1, production=True))
-            self.assertEqual(queue.select(due, production=True), PRODUCTION.id)
-            self.host._run_member(queue.acquire(PRODUCTION.id, due))
-            scan.assert_called_once_with()
-        self.assertFalse(self.home.read().pending)
-        self.assertFalse(self.home.read().stale)
+        with patch(
+            "src.tasks.onetime.super_queue_task.run_once", return_value=("blocked", ("materials", "missing"))
+        ) as run:
+            start = time.time()
+            self.host._run_member(self.host.queue.acquire(PRODUCTION.id, start))
+        self.assertEqual(run.call_args.kwargs["scanned"], set())
+        self.assertGreaterEqual(self.host.queue.state.history[PRODUCTION.id].blocked_until, start + 60)
+        self.assertTrue(self.home.read()["requests"])
 
     def test_blocked_route_respects_disabled_retries_without_leaving_pending_work(self):
         member = Member("route", "demo")
@@ -660,6 +1111,7 @@ class HostCase(QueueFixture):
 
         def patrol(folder):
             try:
+                host.queue_context.replay_checkpoint = {"next_subroute": 1}
                 raise RouteNavigationError("lost position")
             finally:
                 events.append("released")
@@ -673,6 +1125,7 @@ class HostCase(QueueFixture):
         self.assertEqual(events, ["released", host.safe_box])
         self.assertEqual(host.next_frame.call_count, 2)
         self.assertEqual((run.phase, run.attempts), ("retry", 1))
+        self.assertEqual(run.checkpoint, {"next_subroute": 1})
         host.ensure_main.assert_called_once()
 
     def test_recovery_does_not_replay_a_task_or_disturb_protected_exits(self):
@@ -738,7 +1191,7 @@ class HostCase(QueueFixture):
                 with self.subTest(task=cls.__name__, production=production):
                     self.host._load(Plan((member,), production=production))
                     seen = []
-                    task.run = lambda: seen.append((task.config[key], vars(task)["queue_production"]))
+                    task.run = lambda **_: seen.append((task.config[key], vars(task)["queue_production"]))
                     self.host._run_member(self.host.queue.acquire(member.id, time.time()))
                     self.assertEqual(seen, [(False, production)])
                     self.assertIs(task.config, original)
@@ -746,245 +1199,59 @@ class HostCase(QueueFixture):
                     self.assertTrue(member.options[key])
                     self.assertNotIn("queue_context", vars(task))
 
-    def test_queued_daily_uses_queue_ledger_and_only_arms_followup_with_production(self):
-        daily = DailyTask(self.executor, self.app)
-        daily.config = {**daily.default_config, "家园每日": False, "生成汇总文件": False}
-        daily.ensure_main = Mock()
-        daily.screenshot = Mock()
+    def test_waiting_order_blocks_only_another_selection(self):
+        self.home.add_request(VirtualRecipe(((ITEM, 2),), "home.submit_orders"), 1, owner="home.orders")
         order = HomeOrderTask(self.executor, self.app)
-        inventory = HomeInventoryTask(self.executor, self.app)
-        order.config = dict(order.default_config)
-        inventory.config = dict(inventory.default_config)
-        self.executor.onetime_tasks.extend([daily, order, inventory])
-        member = Member(
-            "task", "src.tasks.onetime.daily_task.DailyTask", options={"一键家园订单": True, "更新背包库存": True}
-        )
-        card = Order(351000, 70)
-        for production in (False, True):
-            with (
-                self.subTest(production=production),
-                patch("src.tasks.onetime.home_order_task.claim_home"),
-                patch("src.tasks.onetime.home_order_task.OrderBoard") as board,
-                patch("src.home.scheduler.claim_home"),
-                patch("src.home.scheduler.HomeInventory.scan", return_value={card.item: 70}) as scan,
-                patch("src.home.scheduler.TerminalRunner.run") as craft,
-            ):
-                board.return_value.scan.return_value = BoardScan([card], 0)
-                self.host._load(Plan((member,), production=production))
-                self.host._run_member(self.host.queue.acquire(member.id, time.time()))
-                self.assertEqual(self.host.queue.state.history[member.id].result, "done")
-                self.assertEqual(scan.call_count, 2)
-                self.assertEqual(self.home.read().delivery_orders, [card] if production else [])
-                board.return_value.scan.assert_called_once()
-                craft.assert_not_called()
-                self.assertTrue(order.config["自动开始制作并提交"])
-                self.assertTrue(inventory.config["自动开始制作"])
-                for task in (order, inventory):
-                    self.assertNotIn("queue_context", vars(task))
-                    self.assertNotIn("queue_production", vars(task))
-
-    def test_waiting_delivery_only_blocks_daily_members_that_would_replace_the_board(self):
-        daily = DailyTask(self.executor, self.app)
-        self.executor.onetime_tasks.append(daily)
-        key = "src.tasks.onetime.daily_task.DailyTask"
-        orders = Member("task", key, options={"一键家园订单": True})
-        inventory = Member("task", key, options={"更新背包库存": True})
-        with self.home.edit() as ledger:
-            ledger.snapshot({ITEM: 1})
-            ledger.order({ITEM: 1}, kiln=False, followup=[Order(ITEM, 1)])
-        self.host._load(Plan((orders, inventory)))
-        self.host._check_home()
-        self.assertEqual(self.host.blocked, {orders.id})
-        run = self.host.queue.acquire(orders.id, time.time())
-        run.checkpoint = {"daily": {"all": ["更新背包库存"]}}
-        self.host._check_home()
-        self.assertFalse(self.host.blocked)
-
-    def test_production_wakes_to_reconcile_confirmed_counts_without_slots(self):
-        with self.home.edit() as ledger:
-            ledger.snapshot({ITEM: 3})
-            ledger.request(ITEM, 2)
-            ledger.running[ITEM] = 200
-        self.host._load(Plan())
-        q = self.host.queue
-        self.assertTrue(self.host._check_home())
-        self.assertNotIn(PRODUCTION.id, self.host.blocked)
-        with (
-            patch("src.home.scheduler.claim_home"),
-            patch("src.home.scheduler.HomeInventory.scan", side_effect=[{ITEM: 4}, {ITEM: 5}]),
-            patch("src.home.scheduler.TerminalRunner._dispatch") as start,
-        ):
-            run = q.acquire(PRODUCTION.id, time.time())
-            self.host._run_member(run)
-            self.assertEqual(run.phase, "waiting")
-            self.assertEqual(self.home.read().stock[ITEM], 4)
-            self.assertEqual(self.home.read().pending[0].remaining, 1)
-            self.host._run_member(q.acquire(PRODUCTION.id, run.due))
-        start.assert_not_called()
-        self.assertFalse(self.host._check_home())
-        self.assertEqual(self.home.read().stock[ITEM], 5)
-        self.assertEqual(q.state.history[PRODUCTION.id].result, "done")
-
-    def test_partial_collections_count_as_progress_across_queue_wakes(self):
-        with self.home.edit() as ledger:
-            ledger.snapshot({ITEM: 5})
-            ledger.running[ITEM] = 9
-            ledger.request(ITEM, 9)
-        self.host._load(Plan())
-        q = self.host.queue
-        due = time.time()
-        with (
-            patch("src.home.scheduler.claim_home"),
-            patch("src.home.scheduler.HomeInventory.scan", side_effect=[{ITEM: n} for n in range(6, 15)]),
-            patch("src.home.scheduler.TerminalRunner._dispatch") as start,
-        ):
-            for remaining in range(8, -1, -1):
-                run = q.acquire(PRODUCTION.id, due)
-                self.host._run_member(run)
-                if remaining:
-                    self.assertEqual(run.checkpoint, {"remaining": remaining})
-                    self.assertEqual(self.home.read().stock[ITEM], 14 - remaining)
-                    self.assertEqual(self.home.read().wave_stock, {ITEM: 5})
-                    due = run.due
-        start.assert_not_called()
-        self.assertFalse(self.home.read().unsettled)
-        self.assertEqual(self.home.read().stock[ITEM], 14)
-        self.assertEqual(q.state.history[PRODUCTION.id].result, "done")
-
-    def test_slow_partial_collections_reset_the_member_stall_timer(self):
-        with self.home.edit() as ledger:
-            ledger.snapshot({ITEM: 5})
-            ledger.running[ITEM] = 9
-            ledger.request(ITEM, 9)
-        now = 0
-        self.host.active_time = lambda: now
-        self.host._recover_bond_level_up = Mock()
-        self.host._load(Plan())
-        q = self.host.queue
-        due = time.time()
-
-        def collect():
-            nonlocal now
-            now += 115
-            return {ITEM: 5 + now // 115}
-
-        with (
-            patch("src.home.scheduler.claim_home"),
-            patch("src.home.scheduler.HomeInventory.scan", side_effect=collect),
-        ):
-            for _ in range(9):
-                run = q.acquire(PRODUCTION.id, due)
-                self.host._run_member(run)
-                self.assertEqual(run.attempts, 0)
-                due = run.due
-        self.assertGreater(run.active, PRODUCTION.stall_timeout)
-        self.assertEqual(q.state.history[PRODUCTION.id].result, "done")
-        self.assertFalse(self.home.read().unsettled)
-
-    def test_queue_only_reports_a_new_best_shortfall_as_progress(self):
-        with self.home.edit() as ledger:
-            ledger.snapshot({ITEM: 5})
-            ledger.running[ITEM] = 4
-            ledger.request(ITEM, 4)
-        self.host._load(Plan())
-        q = self.host.queue
-        due = time.time()
-        with (
-            patch("src.home.scheduler.claim_home"),
-            patch("src.home.scheduler.HomeInventory.scan", side_effect=[{ITEM: n} for n in (5, 6, 6, 5, 6, 7)]),
-            patch.object(MemberSession, "progress") as progress,
-        ):
-            for calls in (0, 1, 1, 1, 1, 2):
-                run = q.acquire(PRODUCTION.id, due)
-                self.host._run_member(run)
-                self.assertEqual(progress.call_count, calls)
-                due = run.due
-
-    def test_production_checks_backpack_before_future_eta_or_unchanged_slots(self):
-        building = next(iter(ITEM_RECIPES[ITEM].buildings))
-        with self.home.edit() as ledger:
-            ledger.snapshot({ITEM: 3})
-            ledger.request(ITEM, 2)
-            ledger.running[ITEM] = 200
-            ledger.slots = [Slot(building.value, 0, ITEM, 200, ledger.updated, ledger.updated)]
-            ledger.next_check = time.time() + 7200
-        self.host._load(Plan())
-        q = self.host.queue
-        with (
-            patch("src.home.scheduler.TerminalRunner._index") as locate,
-            patch("src.home.scheduler.claim_home") as collect,
-            patch("src.home.scheduler.HomeInventory.scan", return_value={ITEM: 5}),
-            patch("src.home.scheduler.TerminalRunner._dispatch") as start,
-        ):
-            self.host._run_member(q.acquire(PRODUCTION.id, time.time()))
-        locate.assert_not_called()
-        collect.assert_called_once()
-        start.assert_not_called()
-        self.assertFalse(self.home.read().unsettled)
-        self.assertEqual(q.state.history[PRODUCTION.id].result, "done")
-
-    def test_delayed_surplus_after_repeated_wakes_finishes_without_isolating_or_restarting(self):
-        with self.home.edit() as ledger:
-            ledger.snapshot({ITEM: 3})
-            ledger.running[ITEM] = 2
-            ledger.request(ITEM, 2)
-        self.host._load(Plan())
-        q = self.host.queue
-        due = time.time()
-        with (
-            patch("src.home.scheduler.claim_home"),
-            patch("src.home.scheduler.HomeInventory.scan", side_effect=[{ITEM: 3}] * 8 + [{ITEM: 6}]),
-            patch("src.home.scheduler.TerminalRunner._dispatch") as start,
-        ):
-            for _ in range(8):
-                run = q.acquire(PRODUCTION.id, due)
-                self.host._run_member(run)
-                self.assertEqual(run.phase, "waiting")
-                self.assertEqual(self.home.read().stock[ITEM], 3)
-                self.assertEqual(self.home.read().running, {ITEM: 2})
-                due = run.due
-            self.host._run_member(q.acquire(PRODUCTION.id, due))
-        start.assert_not_called()
-        self.assertFalse(self.home.read().unsettled)
-        self.assertEqual(self.home.read().stock[ITEM], 6)
-        self.assertEqual(q.state.history[PRODUCTION.id].result, "done")
-
-    def test_order_member_can_finish_confirmed_work_when_production_disabled(self):
-        task = HomeOrderTask(self.executor, self.app)
-        task.ensure_main = Mock()
-        self.executor.onetime_tasks.append(task)
+        self.executor.onetime_tasks.append(order)
         member = Member("task", "src.tasks.onetime.home_order_task.HomeOrderTask")
-        with self.home.edit() as ledger:
-            ledger.snapshot({})
-            ledger.request(ITEM, 1)
-            ledger.running[ITEM] = 1
-        self.host._load(Plan((member,)))
+        self.host._load(Plan((self.member, member)))
         self.assertTrue(self.host._check_home())
-        self.assertIn(member.id, self.host.blocked)
-        self.host._load(Plan((member,), production=False))
-        self.host._check_home()
-        self.assertNotIn(member.id, self.host.blocked)
-        with (
-            patch("src.home.scheduler.claim_home"),
-            patch("src.home.scheduler.HomeInventory.scan", return_value={ITEM: 1}),
-            patch("src.tasks.onetime.home_order_task.OrderBoard") as board,
-            patch("src.home.scheduler.TerminalRunner._dispatch") as start,
-        ):
-            board.return_value.scan.return_value = BoardScan([], 0)
-            self.host._run_member(self.host.queue.acquire(member.id, time.time()))
-        self.assertEqual(self.host.queue.state.history[member.id].result, "done")
-        self.assertFalse(self.home.read().unsettled)
-        board.return_value.scan.assert_called_once()
-        start.assert_not_called()
+        self.assertEqual(self.host.blocked, {member.id})
 
-    def test_production_does_not_retry_an_uncertain_start(self):
-        with self.home.edit() as ledger:
-            ledger.snapshot({})
-            ledger.uncertain[ITEM] = 1
-        self.host._load(Plan())
-        with self.assertRaisesRegex(ReviewRequired, "开工结果不明"):
-            self.host._check_home()
-        self.assertEqual(self.home.read().uncertain, {ITEM: 1})
+    def test_production_progress_and_waiting_defer(self):
+        self.host._load(Plan(threshold=120))
+        ctx = MemberSession(self.host, self.host.queue, self.host.queue.acquire(PRODUCTION.id, time.time()))
+        ctx.progress = Mock()
+        eta = time.time() + 300
+        self.home.apply_scan(0, {300000: 3}, 1)
+        rid = self.home.add_request(ITEM, 1)
+
+        def start_batch(*args, **kwargs):
+            recipe = ITEM_RECIPES[ITEM]
+            self.home.confirm_start(rid, ITEM, recipe, recipe.buildings[0], 1, {300000: 3}, eta)
+            return "waiting", eta
+
+        with patch("src.tasks.onetime.super_queue_task.run_once", side_effect=start_batch) as run:
+            self.assertEqual(self.host._produce(ctx), Defer(eta, {}))
+        run.assert_called_once()
+        ctx.progress.assert_called_once()
+        ctx.progress.reset_mock()
+        with patch("src.tasks.onetime.super_queue_task.run_once", return_value=("waiting", eta)):
+            self.assertEqual(self.host._produce(ctx), Defer(eta, {}))
+        ctx.progress.assert_not_called()
+
+    def test_production_short_wait_reuses_scanned_and_skip_defers(self):
+        self.host._load(Plan(threshold=120))
+        ctx = MemberSession(self.host, self.host.queue, self.host.queue.acquire(PRODUCTION.id, time.time()))
+        ctx.should_yield = Mock(return_value=True)
+        now = [100.0]
+        self.host.sleep.side_effect = lambda dt: now.__setitem__(0, now[0] + dt)
+        with (
+            patch("src.tasks.onetime.super_queue_task.time.time", side_effect=lambda: now[0]),
+            patch(
+                "src.tasks.onetime.super_queue_task.run_once", side_effect=[("waiting", 102.0), ("done", None)]
+            ) as run,
+        ):
+            self.assertEqual(self.host._produce(ctx), Done())
+        self.assertIs(run.call_args_list[0].kwargs["scanned"], run.call_args_list[1].kwargs["scanned"])
+        self.assertEqual(self.host.sleep.call_count, 2)
+        ctx.should_yield.assert_not_called()
+        self.host.skip_id = ctx.run.id
+        with (
+            patch("src.tasks.onetime.super_queue_task.time.time", return_value=100.0),
+            patch("src.tasks.onetime.super_queue_task.run_once", return_value=("waiting", 102.0)),
+        ):
+            self.assertEqual(self.host._produce(ctx), Defer(105.0, {}))
 
     def test_stopping_mid_task_then_launching_same_or_edited_plan_starts_fresh(self):
         other = Member("task", self.member.target, options={"count": 7})
@@ -1033,6 +1300,44 @@ class HostCase(QueueFixture):
         self.assertIsNone(self.host.queue.select(now + 300))
         self.assertEqual(self.host.queue.select(now + 86400), timed.id)
 
+    def test_transient_write_failure_retries_only_the_timing_write(self):
+        from src.super_queue.store import atomic_write
+
+        member = replace(self.member, cooldown=3600)
+        plan = Plan((member,), production=False)
+        writes = []
+
+        def save(path, payload):
+            writes.append(payload)
+            if len(writes) in (1, 3):
+                raise PermissionError("locked")
+            atomic_write(path, payload)
+
+        def work():
+            self.assertEqual(TimingStore(plan).load()[member.id].start, self.host.queue.state.history[member.id].start)
+
+        self.host._load(plan)
+        run = self.host.queue.acquire(member.id, time.time())
+        self.child.run.side_effect = work
+        with patch("src.super_queue.store.atomic_write", side_effect=save):
+            self.host._run_member(run)
+        self.assertEqual(len(writes), 4)
+        self.assertEqual(writes[::2], writes[1::2])
+        self.assertIsNotNone(TimingStore(plan).load()[member.id].end)
+        self.child.run.assert_called_once()
+        self.assertEqual(self.host.queue.state.history[member.id].result, "done")
+
+    def test_permanent_timing_failure_prevents_dispatch_and_still_clears_host(self):
+        member = replace(self.member, cooldown=300)
+        self.host.pending_plan = Plan((member,), production=False)
+        with patch("src.super_queue.store.atomic_write", side_effect=OSError("locked")), self.assertRaises(OSError):
+            self.host.run()
+        self.child.run.assert_not_called()
+        self.assertFalse(self.host.snapshot.runs)
+        self.assertIsNone(self.host._queue)
+        self.assertIsNone(self.host._timing)
+        self.assertIn("locked", self.host.snapshot.history[member.id].detail)
+
     def test_trial_ignores_and_preserves_formal_cooldown(self):
         member = replace(self.member, cooldown=3600)
         plan = Plan((member,), production=False)
@@ -1046,56 +1351,6 @@ class HostCase(QueueFixture):
         self.assertEqual(self.timing.read_bytes(), before)
         self.host._load(plan)
         self.assertIsNone(self.host.queue.select(time.time()))
-
-    def test_stale_stock_must_be_rescanned_before_board_delivery(self):
-        with self.home.edit() as state:
-            state.snapshot({353016: 35})
-            state.order({353016: 35}, kiln=False, followup=[Order(353016, 35)])
-            state.stale = True
-        self.host._load(Plan())
-        with (
-            patch("src.tasks.onetime.super_queue_task.OrderBoard") as board,
-            patch("src.home.scheduler.claim_home"),
-            patch("src.home.scheduler.HomeInventory.scan", return_value={353016: 5}) as scan,
-        ):
-            self.host._run_member(self.host.queue.acquire(PRODUCTION.id, time.time()))
-            board.assert_not_called()
-            scan.assert_called_once_with()
-        current = self.home.read()
-        self.assertEqual(current.stock[353016], 5)
-        self.assertEqual(current.delivery[353016], 35)
-        self.assertEqual(current.deliver_after, 1)
-
-    def test_delivery_releases_only_acknowledged_cards_and_stops_on_partial_result(self):
-        card = Order(ITEM, 1)
-        for submitted in range(3):
-            with self.home.edit() as state:
-                state.snapshot({ITEM: 2})
-                state.order({ITEM: 2}, kiln=False, followup=[card, card])
-            self.host._load(Plan())
-            q = self.host.queue
-            run = q.acquire(PRODUCTION.id, time.time())
-
-            def scan(*, planned, on_delivery):
-                self.assertEqual(planned, [card, card])
-                self.assertEqual(self.home.read().deliver_after, 0)
-                for _ in range(submitted):
-                    on_delivery(card)
-                return BoardScan([], submitted)
-
-            with patch("src.tasks.onetime.super_queue_task.OrderBoard") as board:
-                board.return_value.scan.side_effect = scan
-                if submitted < 2:
-                    with self.assertRaises(ReviewRequired):
-                        self.host._run_member(run)
-                else:
-                    self.host._run_member(run)
-                    self.assertFalse(q.state.runs)
-            current = self.home.read()
-            self.assertEqual(current.delivery[ITEM], 2 - submitted)
-            self.assertEqual(current.delivery_orders, [card] * (2 - submitted))
-            self.assertTrue(current.stale)
-            self.assertEqual(current.deliver_after, 0)
 
     def test_task_defer_wake_and_cooperative_skip(self):
         self.child.ensure_main_on_start = False
@@ -1121,35 +1376,21 @@ class HostCase(QueueFixture):
         self.assertFalse(q.state.runs)
         self.assertEqual(q.state.history[self.member.id].result, "skipped")
 
-    def test_priority_order_keeps_its_mode_and_quantity_when_passed_to_terminal(self):
+    def test_trial_orders_persist_with_owner_scoped_to_plan_and_member(self):
         item = next(iter(FOOD_PRIORITIES))
         order = Member("order", str(item), options={"quantity": 2})
-        self.host.pending_plan = Plan((order,))
-        self.host.trial = True
-        self.host.run()
-        (request,) = self.home.read().pending
-        self.assertEqual((request.item, request.quantity, request.owner), (item, 2, order.id))
+        plan = Plan((order,))
+        for current in (plan, plan, Plan((order,))):
+            self.host.pending_plan = current
+            self.host.trial = True
+            self.host.run()
+        requests = self.home.read()["requests"]
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0]["owner"], f"queue/{plan.id}/{order.id}")
+        self.assertEqual((requests[0]["item"], requests[0]["quantity"]), (item, 2))
+        self.host.ensure_main.assert_not_called()
         with self.assertRaises(ValueError):
             Member("order", "-1")
-
-    def test_trial_orders_persist_in_the_terminal_without_duplicate_requests(self):
-        order = Member("order", str(ITEM))
-        self.host._produce = Mock(return_value=Done())
-        self.host.pending_plan = Plan((order,))
-        self.host.trial = True
-        self.host.run()
-        self.host._produce.assert_not_called()
-        self.host.ensure_main.assert_not_called()
-        self.assertEqual(len(self.home.read().pending), 1)
-        self.host.pending_plan = Plan((order,))
-        self.host.sleep.side_effect = TaskDisabledException()
-        with self.assertRaises(TaskDisabledException):
-            self.host.run()
-        self.host._produce.assert_called_once()
-        s = self.host.snapshot
-        self.assertEqual(len(self.home.read().pending), 1)
-        self.assertFalse(s.runs)
-        self.assertEqual(s.history[order.id].result, "pending")
 
     def test_real_single_account_daily_resumes_without_repeating_or_resetting_account(self):
         daily: Any = DailyTask(self.executor, self.app)
@@ -1189,7 +1430,9 @@ class HostCase(QueueFixture):
         session = MemberSession(host, q, run)
         session.should_yield = Mock(return_value=True)
         self.child.queue_context = session
-        DailyTaskRunner(self.child, [("a", a), ("b", b)]).run()
+        first = DailyTaskRunner(self.child, [("a", a), ("b", b)])
+        a.side_effect = lambda: first.home_issued.add(350000)
+        first.run()
         a.assert_called_once()
         b.assert_not_called()
         assert isinstance(session.result, Yield)
@@ -1200,6 +1443,7 @@ class HostCase(QueueFixture):
         a.assert_called_once()
         b.assert_called_once()
         self.assertEqual(runner.task_status["success"], ["a", "b"])
+        self.assertEqual(runner.home_issued, {350000})
 
     def test_member_timeout_uses_active_time(self):
         host = self.host
@@ -1213,33 +1457,36 @@ class HostCase(QueueFixture):
             ctx.check()
         self.assertEqual(run.active, 905)
 
-    def test_equipment_blocks_multi_account_daily_without_scheduling_production(self):
-        self.executor.onetime_tasks.append(DailyTask(self.executor, self.app))
+    def test_equipment_schedules_production_and_blocks_multi_account_daily(self):
+        self.home.add_request(50045, 1)
+        daily = DailyTask(self.executor, self.app)
+        self.executor.onetime_tasks.append(daily)
         member = Member("task", "src.tasks.onetime.daily_task.DailyTask", options={"多账户模式": True})
-        self.host._load(Plan((member,), production=True, account="first"))
-        with self.home.edit() as state:
-            state.account = "first"
-            state.request_equipment(50016, 3)
-        self.assertFalse(self.host._check_home())
+        self.host._load(Plan((member,)))
+        self.assertTrue(self.host._check_home())
         self.assertIn(member.id, self.host.blocked)
-        with self.home.edit() as state:
-            req = state.equip_requests[0]
-            req.baseline, req.current, req.checked, req.done = 10, 11, True, 1
+        self.host._load(Plan((member,), production=False))
         self.assertFalse(self.host._check_home())
-        self.assertIn(member.id, self.host.blocked)
-        with self.home.edit() as state:
-            state.cancel_pending()
-        self.host._check_home()
-        self.assertNotIn(member.id, self.host.blocked)
 
-    def test_account_mismatch_leaves_old_ledger_intact(self):
-        with self.home.edit() as state:
-            state.account = "a"
-            state.request(ITEM, 1)
-        with self.assertRaises(ReviewRequired):
-            self.host._load(Plan(production=True, account="b"))
-        self.assertEqual(self.home.read().account, "a")
-        self.assertEqual(len(self.home.read().pending), 1)
+    def test_forge_targeting_occupied_raises_review_required(self):
+        self.host._load(Plan())
+        with (
+            patch(
+                "src.tasks.onetime.super_queue_task.run_once",
+                side_effect=ForgeTargetingOccupiedError("锻造定向槽非空，请清空后再试。"),
+            ),
+            self.assertRaisesRegex(ReviewRequired, "锻造定向槽非空"),
+        ):
+            self.host._run_member(self.host.queue.acquire(PRODUCTION.id, time.time()))
+
+    def test_load_account_does_not_migrate_or_touch_another_account(self):
+        other = HomeTerminal("a")
+        other.add_request(ITEM, 1)
+        before = (self.root / "home.json").read_bytes()
+        self.host._load(Plan(production=True, account="b"))
+        self.assertEqual(self.host.home_terminal.account, "b")
+        self.assertFalse(self.host.home_terminal.read()["requests"])
+        self.assertEqual((self.root / "home.json").read_bytes(), before)
         self.host.ensure_main.assert_not_called()
 
     def test_missing_route_is_isolated_and_later_tasks_continue(self):
@@ -1324,6 +1571,90 @@ class HostCase(QueueFixture):
         self.assertEqual([m.target for m in plans[0][1].members], ["a", "b", "a"])
         self.assertEqual(plans, list(legacy_plans(self.root, self.root / "r", self.root / "p")))
         self.assertEqual(before, old.read_bytes())
+
+    def test_super_queue_respects_disabled_subroutes_for_route_and_patrol(self):
+        from concurrent.futures import Future
+
+        from src.core.subroute_settings import subroute_settings
+        from src.data.game_map import map_catalog
+        from src.patrol.store import PatrolPoint, PatrolStore
+        from src.route.store import RoutePose, RouteStore
+
+        settings_file = self.root / "configs" / "subroute_settings.json"
+        self.enterContext(patch("src.core.user_data.SUBROUTE_SETTINGS_FILE", settings_file))
+
+        rstore = RouteStore(self.root / "route")
+        pstore = PatrolStore(self.root / "patrol")
+        area1 = map_catalog()[100000]
+        wp1 = area1.waypoint(1000003)
+        area2 = map_catalog()[200000]
+        wp2 = area2.waypoint(2000001)
+        r1 = rstore.create("北线", area1, wp1, wp1.spawn_xz, type_id="shiny")
+        r1 = rstore.save_segment(
+            r1, 0, (RoutePose(r1.origin, False), RoutePose((r1.origin[0] + 15, r1.origin[1]), False))
+        )
+        r2 = rstore.create("南线", area2, wp2, wp2.spawn_xz, type_id="shiny")
+        r2 = rstore.save_segment(
+            r2, 0, (RoutePose(r2.origin, False), RoutePose((r2.origin[0] + 15, r2.origin[1]), False))
+        )
+        merged_route = rstore.merge("队列路线", [r1.directory.name, r2.directory.name], type_id="shiny")
+        merged_route.meta_file.write_text(
+            "from src.route import DefaultScheduler\nMETA = {'shiny': {'name': '测试', 'scheduler': DefaultScheduler}}\n",
+            encoding="utf-8",
+        )
+        subroute_settings.set_enabled("route", merged_route, [False, True])
+
+        p1 = pstore.create("巡1", 200000, 2000001)
+        p1 = pstore.update(p1, points=(PatrolPoint(p1.origin[0] + 12, p1.origin[1]),))
+        p2 = pstore.create("巡2", 100000, 1000003)
+        p2 = pstore.update(p2, points=(PatrolPoint(p2.origin[0] + 12, p2.origin[1]),))
+        merged_patrol = pstore.merge("队列巡游", [p1.directory.name, p2.directory.name])
+        subroute_settings.set_enabled("patrol", merged_patrol, [True, False])
+
+        # A Windows directory alias must use the same settings as the editor's original key.
+        route_member = Member("route", merged_route.directory.name.upper())
+        patrol_member = Member("patrol", merged_patrol.directory.name.upper())
+        self.host._load(Plan((route_member, patrol_member), production=False))
+        self.host.teleport_to = Mock(return_value=SimpleNamespace(area_id=200000, x=p1.origin[0], z=p1.origin[1]))
+        self.host.replay_segment = Mock()
+        self.host.rejoin_segment = Mock()
+        self.host._can_drive = Mock(return_value=True)
+        self.host._set_mounted = Mock(return_value=True)
+        self.host._ensure_airborne = Mock()
+        self.host._resting_position = Mock(return_value=p1.origin)
+        self.host.next_frame = Mock(return_value=np.zeros((1080, 1920, 3), np.uint8))
+
+        offline = Future()
+        offline.set_result(None)
+        with (
+            patch("src.tasks.onetime.super_queue_task.route_store", rstore),
+            patch("src.tasks.onetime.super_queue_task.patrol_store", pstore),
+            patch("src.patrol.scheduler.request_map", return_value=offline),
+            patch("src.patrol.scheduler.PatrolScheduler.approach"),
+            patch("src.patrol.scheduler.PatrolScheduler.change_height"),
+            patch("src.patrol.scheduler.PatrolScheduler.detect", return_value=()),
+            patch("src.patrol.scheduler.save_report", return_value=self.root / "rep"),
+        ):
+            q = self.host.queue
+            self.host._run_member(q.acquire(route_member.id, time.time()))
+            self.assertEqual(q.state.history[route_member.id].result, "done")
+            self.assertEqual(self.host.teleport_to.call_args_list, [((200000, 2000001),)])
+            self.assertEqual([c.args[1] for c in self.host.replay_segment.call_args_list], [1])
+
+            self.host.teleport_to.reset_mock()
+            self.host._run_member(q.acquire(patrol_member.id, time.time()))
+            self.assertEqual(q.state.history[patrol_member.id].result, "done")
+            self.assertEqual(self.host.teleport_to.call_args_list, [((200000, 2000001),)])
+            self.assertEqual(self.host.progress.completed, {0})
+
+            # Disabling all subroutes isolates the member with a clear reason.
+            subroute_settings.set_enabled("route", merged_route, [False, False])
+            self.host._load(Plan((route_member,), production=False))
+            q2 = self.host.queue
+            self.host._run_member(q2.acquire(route_member.id, time.time()))
+            self.assertEqual(q2.state.history[route_member.id].result, "failed")
+            self.assertTrue(q2.state.history[route_member.id].isolated)
+            self.assertEqual(q2.state.history[route_member.id].detail, "请先启用至少一条子路线。")
 
 
 class GuiCase(QueueFixture):
@@ -1468,37 +1799,6 @@ class GuiCase(QueueFixture):
         self.host.run()
         self.child.run.assert_called_once()
         self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, dict.fromkeys(files, b"old state"))
-
-    def test_rebinding_requires_explicit_confirmation_and_a_settled_terminal(self):
-        with self.home.edit() as state:
-            state.account = "first"
-            state.snapshot({ITEM: 8})
-            state.rules[ITEM] = Rule(5, 10)
-            state.request(ITEM, 1)
-        with patch("src.gui.super_queue_tab.Dialog.exec", return_value=True) as confirm:
-            with self.assertRaises(ValueError):
-                self.tab._rebind("second")
-            self.assertEqual(self.home.read().account, "first")
-            with self.home.edit() as state:
-                state.cancel_pending()
-            confirm.return_value = False
-            self.assertFalse(self.tab._rebind("second"))
-            self.assertEqual(self.home.read().stock[ITEM], 8)
-            confirm.return_value = True
-            self.assertTrue(self.tab._rebind("second"))
-        changed = self.home.read()
-        self.assertEqual(changed.account, "second")
-        self.assertFalse(changed.stock)
-        self.assertTrue(changed.stale)
-        self.assertEqual(changed.rules, {})
-        self.assertEqual(changed.saved_rules["first"], {ITEM: Rule(5, 10)})
-        # A local label may be registered while its rules are inactive.
-        uid = accounts.resolve_account_id("first", create_if_missing=True)
-        with patch("src.gui.super_queue_tab.Dialog.exec", return_value=True):
-            self.assertTrue(self.tab._rebind("first"))
-        self.assertEqual(self.home.read().account, uid)
-        self.assertFalse(self.home.read().saved_rules)
-        self.assertEqual(self.home.read().rules, {ITEM: Rule(5, 10)})
 
     def test_cancel_editor_then_launch_queue(self):
         from ok.ui.qt.tasks.tasks_page import stop_task
@@ -1788,3 +2088,28 @@ class GuiCase(QueueFixture):
         with patch("src.core.queue_plans.os.replace", side_effect=OSError), self.assertRaises(OSError):
             save_plan("a", self.tab.plan, path, overwrite=True)
         self.assertEqual(load_plan("a", path), original)
+
+    def test_order_member_supports_equipment_and_validates_quantity(self):
+        with self.assertRaises(ValueError):
+            Member("order", "50045", options={"quantity": 1000})
+        self.assertIn("50045", self.tab.choices("order"))
+        dlg = MemberDialog(self.tab)
+        self.addCleanup(dlg.deleteLater)
+        dlg.open()
+        dlg.kind.setCurrentIndex(dlg.kind.findData("order"))
+        self.qt_app.processEvents()
+        self.assertTrue(dlg.kiln.isVisible())
+        dlg.target.select_key("50045")
+        self.qt_app.processEvents()
+        self.assertFalse(dlg.kiln.isVisible())
+        self.assertEqual(dlg.quantity.spin_box.maximum(), 999)
+        dlg.quantity.setValue(3)
+        dlg.ok_button.click()
+        self.assertTrue(dlg.result())
+        assert dlg.member is not None
+        self.assertEqual(dlg.member.options, {"quantity": 3, "kiln": False})
+        self.host.pending_plan = Plan((dlg.member,), production=False)
+        self.host.trial = True
+        self.host.run()
+        (req,) = self.home.read()["requests"]
+        self.assertEqual((req["item"], req["quantity"]), (50045, 3))

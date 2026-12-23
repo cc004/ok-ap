@@ -1,23 +1,40 @@
 import json
 import unittest
 from collections import Counter
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import cv2
 import numpy as np
 
 from src.config import config
 from src.data.home_buildings import HOME_DIR, HomeBuilding
-from src.data.home_orders import BACKPACK_ITEMS, FOOD_PRIORITIES, ITEM_RECIPES, ORDER_DEMANDS, output_ids
+from src.data.home_orders import (
+    BACKPACK_ITEMS,
+    FOOD_PRIORITIES,
+    ITEM_RECIPES,
+    ORDER_DEMANDS,
+    PARTICLE_IDS,
+    PARTICLE_TAB,
+    output_ids,
+)
+from src.data.home_tabs import Order
 from src.data.lang import get_lang_accessor
 from src.home.buildings import BuildingNavigator
-from src.home.inventory import COMPASS_NAMES, HomeInventory
+from src.home.inventory import COMPASS_NAMES, PARTICLE_DISMISS_POS, HomeInventory
 from src.home.orders.board import BoardScan, OrderBoard
-from src.home.planner import PARTICLES, Batch, Order, plan_orders
-from src.home.production import BatchUnconfirmed, ProductionPanel
+from src.home.planner import plan, preview_request
+from src.home.production import ProductionPanel
 from src.home.reading import HomeReadError
-from src.home.workshop import Running, Workshop
-from src.image.home_inventory import TABS, active_tab, backpack_tab, grid
+from src.home.workshop import Workshop
+from src.image.home_inventory import (
+    PARTICLE_PILL,
+    TABS,
+    active_tab,
+    backpack_tab,
+    grid,
+    particle_popup_visible,
+    particle_slots,
+)
 from src.image.home_items import reference_frame
 from src.image.home_order_board import board_row
 from src.image.home_recipes import (
@@ -28,7 +45,7 @@ from src.image.home_recipes import (
     material_slot_selected,
     product_grade,
 )
-from src.tasks.onetime.home_order_task import HomeOrderTask
+from src.tasks.onetime.home_order_task import HomeOrderTask, select_orders
 from tests.test_home_fixtures import fixture_frame, screen_executor
 
 
@@ -38,7 +55,7 @@ class OrderPlanningTests(unittest.TestCase):
         full = json.loads((HOME_DIR / "recipes/recipes.json").read_text(encoding="utf-8"))
         self.assertEqual((data["server"], data["version"]), (full["server"], full["version"]))
         self.assertTrue(any(tier == 1 and len(needs) == 2 for tier, needs in data["orders"].values()))
-        self.assertEqual({backpack_tab(i) for i in BACKPACK_ITEMS}, set(TABS))
+        self.assertEqual({backpack_tab(i) for i in BACKPACK_ITEMS}, set(TABS) | {PARTICLE_TAB})
         self.assertTrue(all(v.icon.is_file() for v in BACKPACK_ITEMS.values()))
         for tier, needs in data["orders"].values():
             for item, count in needs:
@@ -55,9 +72,8 @@ class OrderPlanningTests(unittest.TestCase):
                 if len(slot.options) > 1 and slot.options[0].item.item_type == 3:
                     self.assertTrue(slot.affects_quality or slot.material_group in (5, 6, 18))
                 for opt in slot.options:
-                    if opt.item.item_type == 3:
-                        self.assertIn(opt.item.item_id, BACKPACK_ITEMS)
-                    else:
+                    self.assertIn(opt.item.item_id, BACKPACK_ITEMS)
+                    if opt.item.item_type != 3:
                         self.assertEqual(opt.item.item_type, 10)
                         self.assertEqual(opt.count, 1)
         identities = Counter((v.tab, v.grade, v.rarity, v.icon) for v in BACKPACK_ITEMS.values())
@@ -65,58 +81,16 @@ class OrderPlanningTests(unittest.TestCase):
             {i for i, v in BACKPACK_ITEMS.items() if identities[v.tab, v.grade, v.rarity, v.icon] > 1},
             set(COMPASS_NAMES),
         )
+        task = Mock()
+        self.assertEqual(HomeInventory(task).scan(items=[]), Counter())
+        task.ui_ensure.assert_not_called()
 
-    def test_reserve_shared_intermediate_and_existing_finished_items_once(self):
-        orders = [Order(1200007, 35), Order(313002, 73)]
-        stock = {1200007: 2, 313002: 5, 302002: 501}
-        accepted, jobs = plan_orders(orders, stock)
-        self.assertEqual(accepted, orders)
-        self.assertEqual({j.item: j.quantity for j in jobs.jobs}, {313002: 167, 1200007: 33})
-        self.assertEqual(stock[313002], 5)
-
-    def test_rollback_whole_orders_and_prefer_more_fulfillable_cards(self):
-        large = Order(1200015, 29)
-        smaller = [Order(1200001, 20), Order(1200015, 9)]
-        accepted, jobs = plan_orders([large, *smaller], {350000: 145, 313001: 145})
-        self.assertEqual(accepted, smaller)
-        self.assertEqual(len(jobs.jobs), 2)
-        self.assertEqual(plan_orders([large, *smaller], {350000: 145, 313001: 45})[0], smaller)
-        self.assertEqual(plan_orders([large], {1200015: 29})[1].jobs, [])
-
-    def test_wood_selection_reserves_mandatory_costs_before_alternative_slots(self):
-        orders = [Order(350006, 4), Order(350000, 1), Order(350001, 1)]
-        for sequence in [orders, orders[::-1]]:
-            accepted, jobs = plan_orders(sequence, {300000: 4, 300001: 6})
-            self.assertEqual(accepted, sequence)
-            self.assertEqual(
-                [(j.inputs, j.quantity) for j in jobs.jobs if j.item == 350006],
-                [(((300000, 1),), 1), (((300001, 1),), 3)],
-            )
-        self.assertEqual(len(plan_orders(orders, {300000: 4, 300001: 5})[0]), 2)
-
-    def test_kiln_requires_explicit_opt_in_and_all_resources(self):
-        order = [Order(313002, 1)]
-        self.assertFalse(plan_orders(order, {302001: 15, 302011: 3})[0])
-        self.assertFalse(plan_orders(order, {302001: 15, 302011: 2}, kiln=True)[0])
-        accepted, jobs = plan_orders(order, {302001: 15, 302011: 3}, kiln=True)
-        self.assertEqual(accepted, order)
-        self.assertEqual(jobs.jobs[0], Batch(302002, 3, ((302001, 5), (302011, 1))))
-        self.assertEqual(jobs.jobs[0].seconds, ITEM_RECIPES[302002].seconds * 3)
-        self.assertFalse(plan_orders(order, {302001: 15, 302011: 3}, kiln=True, buildings={HomeBuilding.TANNERY})[0])
-
-    def test_three_ore_steps_share_currencies_without_circular_conversions(self):
-        orders = [Order(353005, 1)]
-        stock = {303000: 81, 350006: 1, PARTICLES: 39}
-        self.assertFalse(plan_orders(orders, stock)[0])
-        accepted, jobs = plan_orders(orders, stock, kiln=True)
-        self.assertEqual(accepted, orders)
-        self.assertEqual({j.item: j.quantity for j in jobs.jobs}, {303001: 27, 303004: 9, 303007: 3, 353005: 1})
-        self.assertFalse(plan_orders(orders, {**stock, PARTICLES: 38}, kiln=True)[0])
-
-    def test_material_and_production_counts_never_include_preexisting_queue(self):
-        orders = [Order(351000, 70), Order(351000, 90)]
-        self.assertEqual(plan_orders(orders, {351000: 120, 301000: 120})[1].jobs, [Batch(351000, 40, ((301000, 3),))])
-        self.assertEqual(plan_orders(orders, {301000: 210})[0], [orders[0]])
+    def test_choose_most_whole_orders_in_board_order(self):
+        large, small = Order(350000, 7), Order(350000, 3)
+        snapshot = {"revision": 0, "requests": [], "batches": [], "stock": {350000: {"last_count": 7, "consumed": 0}}}
+        recipe = select_orders(snapshot, [large, small, small], False)
+        self.assertEqual(recipe.ingredients, ((350000, 3), (350000, 3)))
+        self.assertEqual(snapshot["requests"], [])
 
 
 class BoardAndInventoryTests(unittest.TestCase):
@@ -276,9 +250,8 @@ class BoardAndInventoryTests(unittest.TestCase):
         worker._wood_matches.return_value = False
         worker._picker.return_value = frame
         for wood, x in [(300000, 879), (300001, 1027)]:
-            batch = Batch(350006, 3, ((wood, 1),))
-            Workshop._choose_wood(worker, None, batch)
-            worker._select.assert_called_with(x, batch.recipe, BACKPACK_ITEMS[wood].icon)
+            Workshop._choose_wood(worker, None, ITEM_RECIPES[350006], wood)
+            worker._select.assert_called_with(x, ITEM_RECIPES[350006], BACKPACK_ITEMS[wood].icon)
 
     def test_two_card_ordinary_toggle_and_submission_count(self):
         task = Mock()
@@ -322,12 +295,15 @@ class BoardAndInventoryTests(unittest.TestCase):
         task.active_time.return_value = 0
         board._count = Mock(side_effect=[8, 7])
         task.next_frame.return_value = second
-        with patch("src.home.orders.board.recognize", side_effect=[["0/35", "3/21", "4/28"], ["0/73", "3/60"]]) as read:
+        with patch(
+            "src.home.orders.board.recognize", side_effect=[["0/35", "3/21", "4/28"], ["0/73", "3/60", "280/280"]]
+        ) as read:
             scan = board.scan()
-        self.assertEqual([o.item for o in scan.orders], [1200007, 1200016, 1200025, 313002, 1200019])
+        self.assertEqual([o.item for o in scan.orders], [1200007, 1200016, 1200025, 313002, 1200019, 351000])
         self.assertEqual(read.call_count, 2)
         self.assertEqual(board._row.call_count, 2)
-        self.assertEqual(scan.submitted, 1)
+        self.assertEqual(scan.submitted, 0)
+        task.click.assert_not_called()
 
     def test_delivery_pass_stops_when_the_planned_count_is_reached(self):
         task = Mock()
@@ -406,7 +382,7 @@ class BoardAndInventoryTests(unittest.TestCase):
             task.active_time.side_effect = range(10)
             board = OrderBoard(task)
             board._count = Mock(side_effect=[2, 2, 2, 1])
-            self.assertEqual(board._submit(card, 2, None), (True, None, []))
+            self.assertEqual(board._submit(card, 2, None), (True, None))
             self.assertEqual(task.click.call_count, expected)
 
     def test_a_stuck_wheel_cannot_duplicate_four_orders(self):
@@ -441,140 +417,77 @@ class ScheduleTests(unittest.TestCase):
             Workshop(panel)._select(805, ITEM_RECIPES[9004202])
         self.assertEqual([c.args for c in task.click.call_args_list], [(805 / 1920, 420 / 1080)] * 2 + [(0.729, 0.694)])
 
-    def test_stew_starts_only_after_two_matching_one_star_previews(self):
-        task = Mock()
-        panel = ProductionPanel(BuildingNavigator(task), HomeBuilding.COOKING_SHOP)
-        one = fixture_frame("stew1111.png", 1250, 350)
-        three = fixture_frame("food_grade_3.png", 1492, 348)
-        panel.read_queue = Mock(return_value=(one, 4))
-        panel.open_recipe = Mock(return_value=one)
-        panel.refresh_quality = Mock(return_value=one)
-        panel.on_recipe = Mock(return_value=True)
-        panel.no_upgrade_chance = Mock(return_value=True)
-        panel.has_red_ingredient_count = Mock(return_value=False)
-        panel.on_building = Mock(return_value=True)
-        panel.count_idle_slots = Mock(side_effect=[4, 3, 3])
-        task.active_time.return_value = 0
-        panel._quantity = Mock(return_value=1)
-        task.loop.side_effect = [[one, three, one], [one, one], [one, one]]
-        job = Batch(9001401, 1, ((1400501, 2), (1400401, 4), (1400301, 2), (400601, 2)))
-        reserve = Mock()
-        worker = Workshop(panel)
-        with self.assertRaises(HomeReadError):
-            worker.enqueue(job, before_start=reserve)
-        reserve.assert_not_called()
-        task.click.assert_not_called()
-        task.click.reset_mock()
-        running = worker.enqueue(job, before_start=reserve)
-        assert running is not None
-        self.assertEqual(running.batch, job)
-        reserve.assert_called_once_with(1)
-        self.assertEqual([c.args for c in task.click.call_args_list], [(0.820, 0.839)])
-
-    def test_fixed_batch_checks_every_slot_and_zero_chance_even_when_product_matches(self):
+    def test_fixed_batch_checks_every_slot_and_product_grade(self):
         frame = fixture_frame("stew1111.png", 1250, 350)
         changed = fixture_frame("stew5111.png", 1250, 350)
         panel = Mock()
-        panel.read_queue.return_value = frame, 4
         panel.refresh_quality.return_value = frame
-        job = Batch(9001401, 1, ((1400501, 2), (1400401, 4), (1400301, 2), (400601, 2)))
-        Workshop(panel).enqueue(job)
-        verify = panel.start_batch.call_args.kwargs["selection_ok"]
-        panel.no_upgrade_chance.return_value = True
+        inputs = ((1400501, 2), (1400401, 4), (1400301, 2), (400601, 2))
+        verify = Workshop(panel).select_materials(frame, ITEM_RECIPES[9001401], 9001401, inputs)
         self.assertFalse(verify(changed))
         self.assertTrue(verify(frame))
-        panel.no_upgrade_chance.return_value = False
-        self.assertFalse(verify(frame))
 
-    def test_game_priority_resets_stale_manual_selection_and_accepts_promotion(self):
+    def test_priority_accepts_promotion_without_rechecking_switch(self):
         frame = fixture_frame("stew5111.png", 1250, 350)
         panel = Mock()
-        panel.read_queue.return_value = frame, 4
+        panel.refresh_quality.return_value = frame
         high = next(k for k, v in FOOD_PRIORITIES.items() if v == "high" and 9001401 in output_ids(k))
-        job = Batch(high, 1, ((1400505, 2), (1400401, 4), (1400301, 2), (400601, 2)))
-        worker = Workshop(panel)
-        with patch.object(worker, "_picker") as pick:
-            worker.enqueue(job)
-        pick.assert_not_called()
-        panel.refresh_quality.assert_called_once_with(job.recipe, "high", force=True)
-        verify = panel.start_batch.call_args.kwargs["selection_ok"]
-        panel._quality_control.return_value = "high", 0, 0
-        self.assertTrue(verify(frame))
-        panel.no_upgrade_chance.assert_not_called()
+        inputs = ((1400505, 2), (1400401, 4), (1400301, 2), (400601, 2))
+        verify = Workshop(panel).select_materials(frame, ITEM_RECIPES[9001401], high, inputs)
+        panel.refresh_quality.assert_called_once_with(ITEM_RECIPES[9001401], "high")
         panel._quality_control.return_value = "low", 0, 0
-        self.assertFalse(verify(frame))
+        self.assertTrue(verify(frame))
+        panel._quality_control.assert_not_called()
+        with patch("src.home.workshop.product_grade", return_value=0):
+            self.assertFalse(verify(frame))
 
-    def test_full_queue_is_skipped_without_opening_recipes(self):
+    def test_stew_priority_plan_corrects_live_prefill_before_quantity_preview(self):
+        high = next(k for k, v in FOOD_PRIORITIES.items() if v == "high" and 9001401 in output_ids(k))
+        for cabbage, wip, slot, grade in ((2, False, 3, 4), (4, False, 1, 2), (4, True, 1, 2)):
+            with self.subTest(cabbage=cabbage, wip=wip):
+                stock = {1400503: 4, 1400404: 4, 1400402: 8, 1400303: 4, 400605: cabbage, 400604: 4}
+                batches = []
+                if wip:
+                    # The mill finishes more high-grade sauce after the plan is made.
+                    del stock[1400404]
+                    batches.append({"id": 2, "item": 1400404, "remaining": 4, "eta_at": 150})
+                snapshot = {
+                    "stock": {k: {"last_count": n, "consumed": 0} for k, n in stock.items()},
+                    "revision": 0,
+                    "requests": [],
+                    "batches": batches,
+                }
+                result = plan(preview_request(snapshot, high, 2), now=100, executing=True)
+                self.assertFalse(result.missing)
+                step = next(s for s in result.steps if BACKPACK_ITEMS[s.inputs[slot][0]].grade == grade)
+                self._check_stew_preview(step, slot, grade)
+
+    def _check_stew_preview(self, step, slot, grade):
+        prefill = (3, 4, 3, 5)
+        selected = list(prefill)
+        selected[slot] = grade
         panel = Mock()
-        panel.read_queue.return_value = (None, 0)
-        self.assertIsNone(Workshop(panel).enqueue(Batch(351000, 70, ((301000, 3),))))
-        panel.open_recipe.assert_not_called()
-        panel.start_batch.assert_not_called()
-        panel.task.click.assert_not_called()
-
-    def test_only_a_fully_idle_queue_allows_a_replacement_start(self):
-        panel = Mock()
-        worker = Workshop(panel)
-        for free in range(5):
-            panel.read_queue.return_value = object(), free
-            self.assertEqual(worker.idle(), free == 4)
-        panel.task.click.assert_not_called()
-
-    def test_unreadable_queue_cannot_authorize_replacement_production(self):
-        panel = Mock()
-        panel.read_queue.side_effect = HomeReadError("queue changed")
-        with self.assertRaises(HomeReadError):
-            Workshop(panel).idle()
-        panel.task.click.assert_not_called()
-
-    def test_order_start_does_not_repeat_during_the_confirmation_interval(self):
-        task = Mock()
-        task.loop.return_value = range(4)
-        task.active_time.return_value = 0
-        job = Batch(351000, 3, ((301000, 3),))
-        panel = ProductionPanel(BuildingNavigator(task), HomeBuilding.FURNACE)
-        panel.read_queue = Mock(side_effect=[(object(), 3), HomeReadError("missing acknowledgement")])
-        panel.open_recipe = Mock()
-        panel._quantity_preview = Mock(return_value=(object(), 3))
-        panel.on_building = Mock(return_value=True)
-        panel.count_idle_slots = Mock(return_value=3)
-        with self.assertRaises(BatchUnconfirmed):
-            Workshop(panel).enqueue(job)
-        self.assertEqual([c.args for c in task.click.call_args_list], [(0.820, 0.839)])
-
-    def test_order_records_actual_batch_and_active_clock_after_slot_confirmation(self):
-        task = Mock()
-        task.active_time.side_effect = [0, 0, 0.1, 0.2, 81.5]
-        task.loop.side_effect = [
-            [object(), object()],  # empty slots before selection
-            [object()] * 3,  # game visibly changes 1 to the capped quantity 3
-            [object(), object()],  # new slot appeared
-        ]
-        panel = ProductionPanel(BuildingNavigator(task), HomeBuilding.FURNACE)
-        panel.on_building = Mock(return_value=True)
-        panel.open_recipe = Mock()
-        panel.on_recipe = Mock(return_value=True)
-        panel.has_red_ingredient_count = Mock(return_value=False)
-        panel._quantity = Mock(side_effect=[1, 3, 3])
-        panel.count_idle_slots = Mock(side_effect=[3, 3, 3, 2, 2])
-        job = Batch(351000, 5, ((301000, 3),))
-        result = Workshop(panel).enqueue(job)
-        self.assertEqual(result, Running(Batch(351000, 3, job.inputs), 1, 81.5))
-        self.assertEqual([c.args for c in task.click.call_args_list], [(0.765, 0.762), (0.820, 0.839)])
-        self.assertEqual([c.args[0] for c in task.send_key.call_args_list], ["5", "enter"])
-
-    def test_order_rechecks_empty_slot_count_before_start(self):
-        task = Mock()
-        panel = ProductionPanel(BuildingNavigator(task), HomeBuilding.FURNACE)
-        panel.read_queue = Mock(return_value=(object(), 3))
-        panel.open_recipe = Mock()
-        panel._quantity_preview = Mock(return_value=(object(), 3))
-        panel.on_building = Mock(return_value=True)
-        task.loop.return_value = []
-        panel.count_idle_slots = Mock(return_value=2)
-        with self.assertRaisesRegex(HomeReadError, "queue changed"):
-            Workshop(panel).enqueue(Batch(351000, 3, ((301000, 3),)))
-        task.click.assert_not_called()
+        panel.refresh_quality.return_value = prefill
+        panel._quality_control.return_value = ("low", 0, 0)
+        panel.task.loop.return_value = [prefill, selected, selected]
+        panel.has_red_ingredient_count.return_value = False
+        panel._quantity.return_value = step.runs
+        workshop = Workshop(panel)
+        with (
+            patch("src.home.workshop.ingredient_grade", side_effect=lambda frame, i: frame[i]),
+            patch("src.home.workshop.product_grade", return_value=3),
+            patch("src.home.workshop.detail_area"),
+            patch("src.home.workshop.item_score", return_value=1),
+            patch.object(workshop, "_picker") as picker,
+            patch.object(workshop, "_select", return_value=selected) as select,
+        ):
+            verify = workshop.select_materials(prefill, step.recipe, step.item, step.inputs)
+            picker.assert_called_once_with(step.recipe, slot)
+            icon = BACKPACK_ITEMS[step.inputs[slot][0]].icon
+            select.assert_called_once_with(1101 if grade == 4 else 805, step.recipe, icon)
+            self.assertFalse(verify(prefill))
+            self.assertTrue(verify(selected))
+            self.assertEqual(ProductionPanel._quantity_preview(panel, verify, step.runs), (selected, step.runs))
 
     def test_no_double_count_on_overlapping_backpack_pages(self):
         f = fixture_frame("inventory.jpg", 167, 160)
@@ -589,6 +502,231 @@ class ScheduleTests(unittest.TestCase):
             bag._read_tab(33, f, {300000, 351000}, stock)
         self.assertEqual(stock, {300000: 121969})
         task.scroll_relative.assert_called_once()
+
+    def test_particle_popup_color_classification_and_invariants(self):
+        popup = fixture_frame("particles_popup.png", 1010, 100)
+        closed = fixture_frame("inventory.jpg", 167, 160)
+        self.assertTrue(particle_popup_visible(popup))
+        self.assertFalse(particle_popup_visible(closed))
+        self.assertFalse(particle_popup_visible(np.zeros((1080, 1920, 3), np.uint8)))
+        self.assertFalse(particle_popup_visible(np.full((1080, 1920, 3), 255, np.uint8)))
+        self.assertFalse(particle_popup_visible(None))
+        self.assertIsNone(particle_slots(closed))
+
+        expected = list(range(700, 709))
+        for height in (720, 900, 1080, 1440, 2160):
+            with self.subTest(height=height):
+                scaled = cv2.resize(popup, (height * 16 // 9, height), interpolation=cv2.INTER_AREA)
+                self.assertTrue(particle_popup_visible(scaled))
+                slots = particle_slots(scaled)
+                assert slots is not None
+                self.assertEqual([slot.item for slot in slots], expected)
+
+        # Horizontally shifted popups (as coin/particle digit widths change in the top-right bar)
+        # must still anchor cleanly and classify all nine slots without falling outside the search pad.
+        for x0 in (940, 1017, 1080, 1200):
+            with self.subTest(popup_x=x0):
+                shifted = fixture_frame("particles_popup.png", x0, 100)
+                self.assertTrue(particle_popup_visible(shifted))
+                shifted_slots = particle_slots(shifted)
+                assert shifted_slots is not None
+                self.assertEqual([slot.item for slot in shifted_slots], expected)
+
+        # Simulated cloud WebRTC JPEG compression still separates all nine particles cleanly.
+        _, encoded = cv2.imencode(".jpg", popup, [cv2.IMWRITE_JPEG_QUALITY, 55])
+        compressed = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
+        assert compressed is not None
+        compressed_slots = particle_slots(compressed)
+        assert compressed_slots is not None
+        self.assertEqual([slot.item for slot in compressed_slots], expected)
+
+        # Swapping two visually close icons (705 thunder vs 708 dark; 700 earth vs 707 light)
+        # swaps their classified IDs, confirming classification uses icon color rather than slot index.
+        swapped = popup.copy()
+        s_base = particle_slots(popup)
+        assert s_base is not None
+        for a_idx, b_idx in ((5, 8), (0, 7)):
+            a, b = s_base[a_idx], s_base[b_idx]
+            patch_a = swapped[a.y : a.y + 80, a.x : a.x + 80].copy()
+            patch_b = swapped[b.y : b.y + 80, b.x : b.x + 80].copy()
+            swapped[a.y : a.y + 80, a.x : a.x + 80] = patch_b
+            swapped[b.y : b.y + 80, b.x : b.x + 80] = patch_a
+        swapped_slots = particle_slots(swapped)
+        assert swapped_slots is not None
+        self.assertEqual(
+            [slot.item for slot in swapped_slots],
+            [707, 701, 702, 703, 704, 708, 706, 700, 705],
+        )
+
+        # Duplicate particle icons, mid-fade ambiguous tinting, or occluded occupied slots are rejected.
+        dup = popup.copy()
+        s0, s7 = s_base[0], s_base[7]
+        dup[s7.y : s7.y + 80, s7.x : s7.x + 80] = popup[s0.y : s0.y + 80, s0.x : s0.x + 80]
+        self.assertIsNone(particle_slots(dup))
+
+        faded = popup.copy()
+        faded[s0.y : s0.y + 80, s0.x : s0.x + 80] = (
+            faded[s0.y : s0.y + 80, s0.x : s0.x + 80].astype(np.float32) * 0.45 + 125
+        ).astype(np.uint8)
+        self.assertIsNone(particle_slots(faded))
+
+        # Occluding only fire (slot 2) with dark or white patches must fail rather than silently zero 702.
+        s2 = s_base[2]
+        for fill in (0, 245):
+            occluded = popup.copy()
+            occluded[s2.y : s2.y + 80, s2.x : s2.x + 80] = fill
+            self.assertIsNone(particle_slots(occluded))
+
+        # A blank hole in the middle of the grid is also rejected.
+        empty_card = popup[574:654, 1332:1567]
+        holed = popup.copy()
+        holed[s2.y : s2.y + 80, s2.x : s2.x + 235] = empty_card
+        self.assertIsNone(particle_slots(holed))
+
+        # Trailing unowned/absent slots cleared to the uniform card backdrop are cleanly skipped.
+        partial = popup.copy()
+        for idx in (7, 8):
+            slot = s_base[idx]
+            partial[slot.y : slot.y + 80, slot.x : slot.x + 235] = empty_card
+        partial_slots = particle_slots(partial)
+        assert partial_slots is not None
+        self.assertEqual([slot.item for slot in partial_slots], list(range(700, 707)))
+
+    def test_particle_scan_ignores_non_backpack_screens(self):
+        non_bag = [
+            cv2.imread("ok_templates/home_buildings_idle.png"),
+            cv2.imread("ok_templates/home_hatch_list.png"),
+        ]
+        self.assertTrue(all(img is not None for img in non_bag))
+        task = Mock()
+        task.loop.return_value = non_bag
+        task.active_time.side_effect = [0.0, 1.0]
+        with self.assertRaises(HomeReadError):
+            HomeInventory(task)._read_particles(set(PARTICLE_IDS), Counter())
+        task.click.assert_not_called()
+
+    def test_particle_scan_retries_swallowed_click_settles_and_dismisses(self):
+        bag_closed = fixture_frame("inventory.jpg", 167, 160)
+        popup = fixture_frame("particles_popup.png", 1010, 100)
+        animating = popup.copy()
+        animating[150:650, 1040:1580] = (animating[150:650, 1040:1580].astype(np.float32) * 0.85).astype(np.uint8)
+        unknown = np.zeros((1080, 1920, 3), np.uint8)
+        menu = object()
+
+        task = Mock()
+        # _open loop, _read_particles loop (swallowed click -> unknown -> retry click -> animating ->
+        # unstable/OCR retry -> settled read), _dismiss_particles_popup loop (4 open frames -> closed),
+        # _close_backpack loop.
+        task.loop.side_effect = [
+            [menu, bag_closed],
+            [bag_closed, None, unknown, bag_closed, animating, popup, popup, popup, popup],
+            [popup, popup, popup, popup, bag_closed],
+            [bag_closed, menu],
+        ]
+        task._ui_page_appear_in_frame.side_effect = lambda page, frame: frame is menu
+        task.active_time.side_effect = [
+            0.0,  # _open menu >= next_click
+            0.0,  # _open menu next_click update
+            0.0,  # _read_particles: closed -> click #1
+            0.3,  # unknown -> no click
+            0.8,  # closed -> click #2 (retry after throttle)
+            1.0,  # animating -> baseline set
+            1.1,  # popup -> baseline reset
+            1.3,  # popup settled -> OCR fails once -> baseline reset
+            1.4,  # popup -> baseline set
+            1.6,  # popup settled -> OCR succeeds
+            1.7,  # _dismiss #1 -> move
+            2.2,  # _dismiss #2 -> retry move
+            2.7,  # _dismiss #3 -> retry move
+            3.2,  # _dismiss #4 -> retry move
+        ]
+        ocr_bad = ["17113/23000"] * 8 + [""]
+        ocr_good = [
+            "17113/23000",
+            "19294/23000",
+            "0/23000",
+            "3446/23000",
+            "19930/23000",
+            "18504/23000",
+            "18540/23000",
+            "9786/23000",
+            "3574/23000",
+        ]
+        with patch("src.home.inventory.recognize", side_effect=[ocr_bad, ocr_good]):
+            stock = HomeInventory(task).scan(items=sorted(PARTICLE_IDS))
+
+        self.assertEqual(
+            stock,
+            Counter(
+                {
+                    700: 17113,
+                    701: 19294,
+                    703: 3446,
+                    704: 19930,
+                    705: 18504,
+                    706: 18540,
+                    707: 9786,
+                    708: 3574,
+                }
+            ),
+        )
+        pill_clicks = [c for c in task.click.call_args_list if c.kwargs.get("keep_cursor")]
+        self.assertEqual(
+            pill_clicks,
+            [call(PARTICLE_PILL[0] / 1920, PARTICLE_PILL[1] / 1080, after_sleep=0.2, keep_cursor=True)] * 2,
+        )
+        dismiss = call(PARTICLE_DISMISS_POS[0] / 1920, PARTICLE_DISMISS_POS[1] / 1080)
+        self.assertEqual(task.move_relative.call_args_list, [dismiss] * 4)
+        task.scroll_relative.assert_not_called()
+
+    def test_particle_scan_dismiss_cleans_up_on_timeout_and_resends_cloud_moves(self):
+        from types import SimpleNamespace
+
+        from src.interaction.cloud_game import CloudInteraction
+
+        bag_closed = fixture_frame("inventory.jpg", 167, 160)
+        popup = fixture_frame("particles_popup.png", 1010, 100)
+        unknown = np.zeros((1080, 1920, 3), np.uint8)
+
+        # Unknown/blank frames must neither complete dismissal early nor trigger blind cursor moves.
+        blank_then_open = Mock()
+        blank_then_open.loop.return_value = [unknown, popup, unknown, bag_closed]
+        blank_then_open.active_time.side_effect = [0.0]
+        HomeInventory(blank_then_open)._dismiss_particles_popup()
+        blank_then_open.move_relative.assert_called_once_with(
+            PARTICLE_DISMISS_POS[0] / 1920, PARTICLE_DISMISS_POS[1] / 1080
+        )
+
+        only_unknown = Mock()
+        only_unknown.loop.return_value = [unknown, unknown]
+        with self.assertRaises(HomeReadError):
+            HomeInventory(only_unknown)._dismiss_particles_popup()
+        only_unknown.move_relative.assert_not_called()
+
+        # CloudInteraction.move() always sends mouseMoved on every dismiss retry (never short-circuited by cache).
+        session = Mock()
+        session.call.return_value = True
+        cloud = CloudInteraction(SimpleNamespace(session=session, connected=lambda: True), None)
+        cloud_task = Mock()
+        cloud_task.move_relative.side_effect = lambda rx, ry: cloud.move(int(rx * 1920), int(ry * 1080))
+        cloud_task.loop.return_value = [popup, popup, popup, popup, bag_closed]
+        cloud_task.active_time.side_effect = [0.0, 0.5, 1.0, 1.5]
+        HomeInventory(cloud_task)._dismiss_particles_popup()
+        moved = [c.kwargs for c in session.call.call_args_list if c.kwargs.get("type") == "mouseMoved"]
+        self.assertEqual(len(moved), 4)
+
+        # Timeout still moves cursor away in finally so the popup is never left open.
+        timeout_task = Mock()
+        timeout_task.loop.return_value = [popup, popup]
+        timeout_task.active_time.side_effect = [0.0, 0.25]
+        with (
+            patch("src.home.inventory.recognize", return_value=[""]),
+            self.assertRaises(HomeReadError),
+        ):
+            HomeInventory(timeout_task)._read_particles({700}, Counter())
+        timeout_task.move_relative.assert_called_once_with(
+            PARTICLE_DISMISS_POS[0] / 1920, PARTICLE_DISMISS_POS[1] / 1080
+        )
 
     def test_registered_as_independent_one_time_task(self):
         self.assertIn(["src.tasks.onetime.home_order_task", "HomeOrderTask"], config["onetime_tasks"])
@@ -643,3 +781,24 @@ class JapaneseOrderScreenTests(unittest.TestCase):
         stock = Counter()
         bag._read_tab(33, frame, {300000, 300001, 303004}, stock)
         self.assertEqual(stock, {300000: 121969, 300001: 20489, 303004: 10392})
+
+    def test_real_particle_popup_ocr(self):
+        bag = HomeInventory(self.task)
+        frame = fixture_frame("particles_popup.png", 1010, 100)
+        slots = particle_slots(frame)
+        assert slots is not None
+        counts = bag._parse_particle_counts(frame, slots, set(PARTICLE_IDS))
+        self.assertEqual(
+            counts,
+            {
+                700: 17113,
+                701: 19294,
+                702: 9001,
+                703: 3446,
+                704: 19930,
+                705: 18504,
+                706: 18540,
+                707: 9786,
+                708: 3574,
+            },
+        )
