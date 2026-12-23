@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 from src.account.context import AccountScope
 from src.account.login import login_account
 from src.account.store import parse_account_list_text, resolve_account_id
-from src.tasks.account_session import prepare_account_switch
 
 if TYPE_CHECKING:
     from src.core.base_game_task import BaseGameTask
@@ -90,7 +89,6 @@ class AccountMixin(BaseGameTask):
         ctx = vars(self).get("queue_context")
         options = ctx.member.options if ctx else {}
         independent = self.config.get("多账户独立配置", False)
-        prepare_account_switch(self, ctx)
         for index, account in enumerate(accounts):
             username = account["username"]
             self.log_info(

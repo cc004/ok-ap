@@ -5,8 +5,10 @@ from enum import Enum, auto
 
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
+from src.interaction.key import InputReleaseError
+from src.interaction.mouse import InputFocusError
 from src.route.base_scheduler import BaseScheduler, _route_subroutes
-from src.route.navigation import RouteInputReleaseError, RoutePathBlocked
+from src.route.navigation import RouteFocusError, RoutePathBlocked
 
 
 class PointResult(Enum):
@@ -46,13 +48,21 @@ class DefaultScheduler(BaseScheduler):
             return
         ctx = vars(self.task).get("queue_context") if type(self).run is DefaultScheduler.run else None
         subroutes = _route_subroutes(self.route)
+        cached = getattr(self, "_subroute_enabled", None)
+        states = cached if cached is not None and len(cached) == len(subroutes) else self._enabled_subroutes(subroutes)
+        last_enabled = max((i for i, on in enumerate(states) if on), default=-1)
         retried = set()
         offset = 0
-        for sub_index, sub in enumerate(subroutes):
+        for sub_index, (sub, enabled) in enumerate(zip(subroutes, states, strict=True)):
             count = len(sub.points)
+            if not enabled:
+                offset += count
+                continue
             if ctx and sub_index < ctx.checkpoint.get("next_subroute", 0):
                 offset += count
                 continue
+            if ctx and self.retry_blocked:
+                ctx.replay_checkpoint = {"next_subroute": sub_index}
             for _ in self.task.loop(time_out=math.inf, yield_frame=False):
                 moving_segment = None
                 try:
@@ -69,18 +79,25 @@ class DefaultScheduler(BaseScheduler):
                             ctx.progress()
                         if action is PointResult.STOP:
                             return
-                except (TaskDisabledException, FinishedException, RouteInputReleaseError):
-                    # RoutePause is also a request to hand control back to the player.
+                except (
+                    TaskDisabledException,
+                    FinishedException,
+                    RouteFocusError,
+                    InputReleaseError,
+                    InputFocusError,
+                ):
+                    # 失焦和松键失败不能由普通路线重试直接传送。RoutePause 也必须交回宿主。
                     raise
                 except Exception as exc:
                     if ctx:
                         # The queue owns the retry budget and delay, the route decides safety.
-                        ctx.retry_allowed = self._retry_route(exc, moving_segment, retried)
+                        if not self._retry_route(exc, moving_segment, retried):
+                            ctx.replay_checkpoint = None
                         raise
                     if not self._retry_route(exc, moving_segment, retried):
                         raise
                     continue
                 break
             offset += count
-            if ctx and ctx.boundary({"next_subroute": sub_index + 1}, final=sub_index + 1 == len(subroutes)):
+            if ctx and ctx.boundary({"next_subroute": sub_index + 1}, final=sub_index == last_enabled):
                 return
