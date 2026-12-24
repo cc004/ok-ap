@@ -1,0 +1,387 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, call, patch
+
+import numpy as np
+from ok import TaskDisabledException
+
+from src.config import config
+from src.data.lang import get_lang_accessor
+from src.image import kibo_survey as kb
+from src.tasks import kibo_plan as plan
+from src.tasks.kibo_abyss import AbyssSurvey
+from src.tasks.onetime.kibo_skill_task import KiboSkillTask
+from src.tasks.queue_members import ReviewRequired, registered, task_options
+
+
+class SurveyTests(unittest.TestCase):
+    def setUp(self):
+        self.task = Mock(lang=get_lang_accessor("zh_CN"), queue_context=None, current_account_id="one", current_user="")
+        self.task.is_loading_screen.return_value = False
+        self.task.ocr.return_value = []
+        self.task.active_time.return_value = 10.0
+        self.s = AbyssSurvey(self.task)
+
+    def test_registry_and_queue_overrides(self):
+        target = KiboSkillTask(Mock(pause_start=None), Mock())
+        module, cls = type(target).__module__, type(target).__name__
+        self.assertIn([module, cls], config["onetime_tasks"])
+        host = Mock(onetime_tasks=[target])
+        self.assertIs(registered(host)[module + "." + cls], target)
+        target.config = {}
+        cfg = task_options(target, {"每日调查分钟": 12, "调查次数档位": "3"}, "")
+        self.assertEqual((cfg["调查备用小队"], cfg["每日调查分钟"], cfg["调查次数档位"]), (9, 12, "3"))
+
+    def test_exact_species_and_page_numbers(self):
+        self.assertEqual(kb.species("异色菇噜噜"), "菇噜噜")
+        for text in ("家园中", "苗鸡", "小芽狐骑乘", ""):
+            self.assertIsNone(kb.species(text))
+        self.assertEqual(kb.page_index(["NO.1", "NO.2", "", "", "", "", ""]), 0)
+        self.assertIsNone(kb.page_index(["NO.1", "NO.2", "NO.22", "", "", "", ""]))
+        self.assertIsNone(kb.page_index(["", "", "", "NO.4", "", "", ""]))
+        self.assertEqual(kb.counter("３／１０"), (3, 10))
+        for raw in ("0/20", "3/15", "5/3", "0/10", "3"):
+            self.assertIsNone(kb.counter(raw))
+
+    def test_tier_efficiency_and_limits(self):
+        data = {
+            "小芽狐": (15, 25, 30),
+            "蒜鸟": (0, 3, 10),
+            "菇噜噜": (9, 10, 20),
+            "目绒兔": (0, 3, 30),
+            "晶晶萤": (0, 3, 0),
+        }
+        group = plan.choose(data, data, 15)
+        self.assertEqual(group, ["菇噜噜", "目绒兔", "蒜鸟"])
+        self.assertEqual(plan.goals(group, data, 15), {"菇噜噜": 6, "蒜鸟": 15, "目绒兔": 15})
+        self.assertEqual(plan.choose(data, data, 3), ["目绒兔", "蒜鸟"])
+        self.assertEqual(plan.goals(["小芽狐"], data, 50), {"小芽狐": 10})
+
+    def test_record_time_and_ownership(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = plan.Record(self.task, 9, Path(d))
+            r.team["signature"] = [4] * 6
+            r.progress["蒜鸟"] = (3, 10, 20)
+            self.task.active_time.return_value = 81
+            r.save()
+            self.assertEqual(plan.Record(self.task, 9, Path(d)).spent, 71)
+            self.assertFalse(plan.Record(self.task, 8, Path(d)).team)
+            data = json.loads(r.path.read_bytes())
+            data["day"] = "2000-12-20"
+            r.path.write_text(json.dumps(data), encoding="utf8")
+            r = plan.Record(self.task, 9, Path(d))
+            self.assertEqual(r.spent, 0)
+            self.assertIn("蒜鸟", r.progress)
+            self.task.current_account_id = "two"
+            self.assertFalse(plan.Record(self.task, 9, Path(d)).progress)
+
+    def test_no_changes_to_an_unowned_team(self):
+        self.s.squad = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
+        with patch.object(kb, "new_party", return_value=False), self.assertRaises(ValueError):
+            self.s.check_editor(9, {}, allow_empty=True)
+        self.task.click.assert_not_called()
+        self.assertFalse(kb.matches([1] * 6, [1] * 5 + [0xFFFFFFFF]))
+
+    def test_cast_waits_for_slot_then_cooldown(self):
+        s = self.s
+        s.frames = Mock(return_value=iter(range(8)))
+        s.in_stage = lambda f: f != 0
+        s.key = Mock()
+        self.task.active_time.side_effect = [0, 0.3, 1.9, 2]
+        with (
+            patch("src.tasks.kibo_abyss.TeamManager.team_state", side_effect=lambda f: (None, int(f > 2), 3)),
+            patch("src.tasks.kibo_abyss.skill_ready", side_effect=[True, True, True, False, False]),
+        ):
+            self.assertTrue(s.cast(1))
+        self.assertEqual(s.key.call_args_list, [call("2", 0.64), call("2", 0.64), call("q", 0.32), call("q", 0.32)])
+
+    def test_unknown_frames_do_not_authorize_input(self):
+        self.task.loop.return_value = [None, np.zeros((1080, 1920, 3), dtype=np.uint8)]
+        self.s.text = Mock(return_value="")
+        with self.assertRaises(TimeoutError):
+            self.s.cast(0)
+        self.task.click.assert_not_called()
+        self.task.send_key.assert_not_called()
+
+    def test_reward_only_from_codex_and_once(self):
+        s = self.s
+        s.codex = Mock()
+        s.codex_grid = lambda f: 1
+        s.tap = Mock()
+        s.frames = Mock(return_value=iter(["星临图志调查奖励"] * 2 + ["调查等级提升点击继续", "星临图志", "星临图志"]))
+        s.text = Mock(side_effect=lambda f, *args: f)
+        self.assertTrue(s.claim())
+        self.assertEqual(s.tap.call_args_list, [call(1836, 975, 1.32), call(960, 985, 1.1)])
+
+    def test_unactivated_team_confirmation_is_specific(self):
+        s = self.s
+        s.text = Mock(side_effect=lambda f, x, *args: f if x == 639 else "确认")
+        s.edit = s.at = s.team = Mock(return_value=False)
+        s.tap = Mock()
+        s.leave_panel("当前队伍预设尚未启用")
+        s.leave_panel("当前队伍要直接退出吗?")
+        s.tap.assert_not_called()
+        s.leave_panel("当前队伍预设尚未启用，您要直接退出吗?")
+        s.tap.assert_called_once_with(1248, 661, 1)
+
+    def test_progress_needs_two_matching_reads(self):
+        s = self.s
+        s.codex = Mock(return_value=1)
+        self.task.next_frame.side_effect = [2, 3]
+        s.detail = Mock(side_effect=[(3, 10, 20), (4, 10, 20), (4, 10, 20)])
+        self.assertEqual(s.read(["蒜鸟"]), {"蒜鸟": (4, 10, 20)})
+
+    def test_loading_frame_is_not_an_empty_party(self):
+        for level in (0, 170, 255):
+            self.assertFalse(kb.new_party(np.full((1080, 1920, 3), level, dtype=np.uint8), 0))
+
+    def test_codex_already_at_target_avoids_more_input(self):
+        self.s.frames = Mock(return_value=[1])
+        self.s.at = Mock(return_value=False)
+        self.s.text = Mock(side_effect=lambda *args: "星临图志生态记录木灵朵")
+        self.s.codex_grid = Mock(return_value=None)
+        self.assertEqual(self.s.codex("木灵朵"), 1)
+        self.task.click.assert_not_called()
+        self.task.send_key.assert_not_called()
+
+
+class AbyssSurveyTests(unittest.TestCase):
+    def setUp(self):
+        self.task = Mock(lang=get_lang_accessor("zh_CN"), queue_context=None)
+        self.task.is_loading_screen.return_value = False
+        self.task.active_time.return_value = 1.0
+        self.s = AbyssSurvey(self.task)
+        self.record = Mock(
+            data={"day": "2026-12-24"}, progress={"风剪鹰": (12, 15, 20), "长尾啾": (0, 3, 20), "重岩蹄": (0, 3, 20)}
+        )
+
+    def test_default_task_uses_abyss(self):
+        t = KiboSkillTask(Mock(pause_start=None), Mock())
+        t.config = {}
+        with patch.object(AbyssSurvey, "run", return_value=0) as abyss, patch.object(t, "log_info"):
+            t.run()
+            abyss.assert_called_once_with(9, 20, 15)
+
+    def test_active_team_is_never_opened_for_editing(self):
+        self.s.frames = Mock(return_value=[1])
+        self.s.team = Mock(return_value=(9, True))
+        with self.assertRaises(ValueError):
+            self.s.squad(9)
+        self.task.click.assert_not_called()
+
+    def test_only_apply_matching_number_and_gold_selection(self):
+        row = Mock()
+        row.name = "第九小队"
+        row.center.return_value = (432, 522)
+        self.task.ocr.return_value = [row]
+        f = np.zeros((1080, 1920, 3), np.uint8)
+        f[515:529, 738:752] = (50, 178, 199)
+        self.s.text = Mock(side_effect=["08", "09"])
+        self.assertFalse(self.s.apply(f, 9))
+        self.task.send_key.assert_not_called()
+        self.assertTrue(self.s.apply(f, 9))
+        self.task.send_key.assert_called_once_with("esc", down_time=0.1)
+        self.task.click.assert_not_called()
+
+    def test_no_start_without_approved_reserve(self):
+        s = self.s
+        s.frames = Mock(return_value=["prep", "menu", "prep", "menu", "prep", "prep", "buff"])
+        s.preset_menu = lambda f: f == "menu"
+        s.hall = lambda f: f == "prep"
+        s.prepare = s.hall
+        s.apply = Mock(side_effect=[False, True])
+        s.buff = lambda f: f == "buff"
+        s.tap = Mock()
+        s.open_room(9)
+        self.assertEqual(s.tap.call_args_list, [call(1180, 903, 0.95)] * 2 + [call(1516, 904, 1.23)])
+
+    def test_trigger_requires_walking_before_accepting_wave(self):
+        s = self.s
+        s.frames = Mock(return_value=["stale", "buff", "entry", "wave"])
+        s.buff = lambda f: f == "buff"
+        s.in_stage = lambda f: f in ("stale", "wave")
+        s.waiting = lambda f: f == "entry"
+        s.start()
+        self.task.send_key.assert_called_once_with("w", down_time=1.57)
+        self.task.click.assert_called_once()
+
+    def test_click_retry_only_from_verified_pause(self):
+        s = self.s
+        s.frames = Mock(return_value=["room", "unknown", "paused", "paused", "buff"])
+        s.room = lambda f: f == "room"
+        s.paused = lambda f: f == "paused"
+        s.buff = lambda f: f == "buff"
+        s.waiting = Mock(return_value=False)
+        s.tap = Mock()
+        s.pause_room(True)
+        s.tap.assert_called_once_with(1008, 734, 0.96)
+        self.task.send_key.assert_called_once_with("esc", down_time=0.1)
+
+    def stage(self, remaining=500):
+        s = self.s
+        self.mock_open_room = s.open_room = Mock()
+        s.start = Mock()
+        self.mock_cast = s.cast = Mock()
+        self.mock_pause_room = s.pause_room = Mock()
+        self.mock_close_hall = s.close_hall = Mock()
+        return s.battle(self.record, list(self.record.progress), 9, 50, lambda: remaining)
+
+    def test_tier_fill_without_extra_restarts(self):
+        self.assertEqual(self.stage(), 15)
+        self.mock_open_room.assert_called_once_with(9)
+        self.assertEqual(self.mock_pause_room.call_args_list, [call(True)] * 14 + [call(False)])
+        self.assertEqual(self.mock_cast.call_args_list, [call(0), call(1), call(2)] * 13 + [call(1), call(2)] * 2)
+        self.assertEqual(self.record.data["abyss"]["total"], 0)
+        self.assertEqual(
+            plan.fit_tiers({"风剪鹰": 3, "长尾啾": 15}, self.record.progress, 15), {"风剪鹰": 3, "长尾啾": 15}
+        )
+
+    def test_yield_leaves_instead_of_restarting(self):
+        self.task.queue_context = Mock()
+        self.task.queue_context.should_yield.return_value = True
+        self.assertEqual(self.stage(), 1)
+        self.mock_pause_room.assert_called_once_with(False)
+        self.mock_close_hall.assert_called_once()
+
+    def test_deadline_leaves_time_to_credit(self):
+        self.assertEqual(self.stage(71), 1)
+        self.mock_pause_room.assert_called_once_with(False)
+
+    def test_only_count_codex_deltas_and_accepted_rewards(self):
+        s = self.s
+        s.field = Mock()
+        s.read = Mock(side_effect=[{"风剪鹰": (25, 50, 30), "长尾啾": (0, 3, 20)}, {"重岩蹄": (15, 25, 30)}])
+        s.claim = Mock(return_value=True)
+        self.assertTrue(
+            s.credit(self.record, list(self.record.progress), {k: v[0] for k, v in self.record.progress.items()})
+        )
+        self.assertEqual((s.total, s.steps, s.claims), (28, 5, 1))
+        self.assertEqual(s.skipped, {"长尾啾"})
+        self.assertEqual(self.record.data["abyss"]["total"], 28)
+        self.assertEqual(self.record.data["abyss"]["claims"], 1)
+        s.claim.assert_called_once()
+
+    def test_same_day_tally_is_displayed_but_not_counted_twice(self):
+        s = self.s
+        self.record.data["abyss"] = {
+            "day": self.record.data["day"],
+            "total": 79,
+            "rounds": 27,
+            "steps": 14,
+            "claims": 2,
+        }
+        self.record.elapsed.return_value = 0
+        with patch.object(plan, "Record", return_value=self.record):
+            self.assertEqual(s.run(9, 20, 50, deadline=lambda: 59), 0)
+        self.assertEqual((s.total, s.steps, s.claims, s.rounds), (79, 14, 2, 27))
+        self.task.send_key.assert_not_called()
+        self.task.click.assert_not_called()
+
+    def test_tooltip_does_not_hide_house_after_a_dropped_click(self):
+        s = self.s
+        s.frames = Mock(return_value=["unknown", "card", "card", "house"])
+        s.edit = lambda f: f != "unknown"
+        s.house = lambda f: 5 if f == "house" else None
+
+        def label(f, left, top, *args):
+            if left == 1440:
+                return "确认编队"
+            if top == 745 and f == "card":
+                return "Lv.1Lv.1Lv.1"
+            return ""
+
+        s.text = Mock(side_effect=label)
+        title = Mock()
+        title.name = "目绒兔"
+        self.task.ocr.return_value = [title]
+        s.tap = Mock()
+        with patch.object(kb, "selected_slot", return_value=1), patch.object(kb, "names_on", return_value=True):
+            self.assertEqual(s.show_house(1, 5), (5, "house"))
+        self.assertEqual(s.tap.call_args_list, [call(309, 265, 0.68)] * 2)
+
+    def test_list_timeout_reopens_only_verified_inactive_preset(self):
+        s = self.s
+        s.squad = Mock(return_value="editor")
+        s.show_house = Mock(side_effect=[TimeoutError(), (5, "house")])
+        s.edit = Mock(return_value=True)
+        s.text = Mock(return_value="确认编队")
+        s.house = Mock(return_value=5)
+        s.frames = Mock(return_value=["verified"])
+        s.key = Mock()
+        with (
+            patch.object(kb, "selected_slot", return_value=0),
+            patch.object(kb, "names_on", return_value=True),
+            patch.object(kb, "lineup", return_value=[12] * 6),
+        ):
+            self.assertTrue(s.check_editor(9, {"signature": [12] * 6}))
+        self.assertEqual(s.squad.call_args_list, [call(9), call(9)])
+        s.key.assert_called_once_with("esc", 1.05)
+        self.task.click.assert_not_called()
+
+    def test_unknown_editor_or_cancel_does_not_send_cleanup_input(self):
+        s = self.s
+        s.squad = Mock(return_value="editor")
+        s.edit = Mock(return_value=False)
+        s.names_before = True
+        for error in (TimeoutError, TaskDisabledException):
+            s.show_house = Mock(side_effect=error)
+            with self.assertRaises(error):
+                s.check_editor(9, {"signature": [12] * 6})
+        self.task.send_key.assert_not_called()
+        self.task.click.assert_not_called()
+
+    def test_second_list_timeout_stops_instead_of_reopening_forever(self):
+        s = self.s
+        s.squad = Mock(return_value="editor")
+        s.names_before = True
+        s.show_house = Mock(side_effect=TimeoutError)
+        s.edit = Mock(return_value=True)
+        s.text = Mock(return_value="确认编队")
+        with self.assertRaises(TimeoutError):
+            s.check_editor(9, {"signature": [12] * 6})
+        self.assertEqual(s.show_house.call_count, 2)
+        self.task.send_key.assert_called_once_with("esc", down_time=0.1)
+
+    def test_active_or_first_squad_is_protected(self):
+        s = self.s
+        self.record.elapsed.return_value = 0
+        s.frames = Mock(return_value=["world"])
+        s.at = Mock(return_value=True)
+        s.field = Mock()
+        s.squad = Mock(return_value=9)
+        s.select = Mock()
+        with patch.object(plan, "Record", return_value=self.record):
+            for n in (1, 9):
+                with self.assertRaises(ValueError):
+                    s.run(n, 15, 15)
+        s.select.assert_not_called()
+
+    def test_ambiguous_cancel_never_restores_or_activates_team(self):
+        s = self.s
+        self.record.elapsed.return_value = 0
+        s.frames = Mock(return_value=["world"])
+        s.at = Mock(return_value=True)
+        s.field = Mock()
+        s.squad = Mock(return_value=1)
+        s.select = Mock(side_effect=TaskDisabledException)
+        with patch.object(plan, "Record", return_value=self.record), self.assertRaises(TaskDisabledException):
+            s.run(9, 15, 15)
+        s.field.assert_not_called()
+        self.task.send_key.assert_not_called()
+        self.task.click.assert_not_called()
+        self.record.save.assert_called_once()
+
+    def test_no_progress_quits_after_two_groups(self):
+        s = self.s
+        self.record.elapsed.return_value = 0
+        s.frames = Mock(return_value=["world"])
+        s.at = Mock(return_value=True)
+        s.squad = Mock(return_value=1)
+        s.select = Mock(side_effect=[list(self.record.progress)] * 2)
+        s.battle = Mock()
+        s.credit = Mock(return_value=False)
+        with patch.object(plan, "Record", return_value=self.record), self.assertRaises(ReviewRequired):
+            s.run(9, 15, 15)
+        self.assertEqual(s.battle.call_count, 2)

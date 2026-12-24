@@ -201,6 +201,7 @@ config: AppConfig = {
         ["src.tasks.onetime.home_hatch_task", "HomeHatchTask"],
         ["src.tasks.onetime.home_incubate_task", "HomeIncubateTask"],
         ["src.tasks.onetime.commission_daily_task", "CommissionDailyTask"],
+        ["src.tasks.onetime.kibo_skill_task", "KiboSkillTask"],
         ["src.tasks.onetime.claim_daily_task", "ClaimDailyTask"],
         ["src.tasks.onetime.home_order_task", "HomeOrderTask"],
         ["src.tasks.onetime.seed_shop_task", "SeedShopTask"],

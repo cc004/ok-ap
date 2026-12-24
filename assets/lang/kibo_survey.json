@@ -1,0 +1,291 @@
+{
+  "activate": {
+    "en_US": {
+      "string": "启用编队"
+    },
+    "ja_JP": {
+      "string": "启用编队"
+    },
+    "ko_KR": {
+      "string": "启用编队"
+    },
+    "zh_CN": {
+      "string": "启用编队"
+    },
+    "zh_TW": {
+      "string": "启用编队"
+    }
+  },
+  "choose": {
+    "en_US": {
+      "string": "角色选择"
+    },
+    "ja_JP": {
+      "string": "角色选择"
+    },
+    "ko_KR": {
+      "string": "角色选择"
+    },
+    "zh_CN": {
+      "string": "角色选择"
+    },
+    "zh_TW": {
+      "string": "角色选择"
+    }
+  },
+  "codex": {
+    "en_US": {
+      "string": "星临图志"
+    },
+    "ja_JP": {
+      "string": "星临图志"
+    },
+    "ko_KR": {
+      "string": "星临图志"
+    },
+    "zh_CN": {
+      "string": "星临图志"
+    },
+    "zh_TW": {
+      "string": "星临图志"
+    }
+  },
+  "confirm": {
+    "en_US": {
+      "string": "确认"
+    },
+    "ja_JP": {
+      "string": "确认"
+    },
+    "ko_KR": {
+      "string": "确认"
+    },
+    "zh_CN": {
+      "string": "确认"
+    },
+    "zh_TW": {
+      "string": "确认"
+    }
+  },
+  "ecology": {
+    "en_US": {
+      "string": "生态记录"
+    },
+    "ja_JP": {
+      "string": "生态记录"
+    },
+    "ko_KR": {
+      "string": "生态记录"
+    },
+    "zh_CN": {
+      "string": "生态记录"
+    },
+    "zh_TW": {
+      "string": "生态记录"
+    }
+  },
+  "edit": {
+    "en_US": {
+      "string": "快速编队"
+    },
+    "ja_JP": {
+      "string": "快速编队"
+    },
+    "ko_KR": {
+      "string": "快速编队"
+    },
+    "zh_CN": {
+      "string": "快速编队"
+    },
+    "zh_TW": {
+      "string": "快速编队"
+    }
+  },
+  "house": {
+    "en_US": {
+      "pattern": "奇波小屋(\\d{1,2})号"
+    },
+    "ja_JP": {
+      "pattern": "奇波小屋(\\d{1,2})号"
+    },
+    "ko_KR": {
+      "pattern": "奇波小屋(\\d{1,2})号"
+    },
+    "zh_CN": {
+      "pattern": "奇波小屋(\\d{1,2})号"
+    },
+    "zh_TW": {
+      "pattern": "奇波小屋(\\d{1,2})号"
+    }
+  },
+  "inactive": {
+    "en_US": {
+      "string": "当前队伍预设尚未启用"
+    },
+    "ja_JP": {
+      "string": "当前队伍预设尚未启用"
+    },
+    "ko_KR": {
+      "string": "当前队伍预设尚未启用"
+    },
+    "zh_CN": {
+      "string": "当前队伍预设尚未启用"
+    },
+    "zh_TW": {
+      "string": "当前队伍预设尚未启用"
+    }
+  },
+  "leave": {
+    "en_US": {
+      "string": "直接退出"
+    },
+    "ja_JP": {
+      "string": "直接退出"
+    },
+    "ko_KR": {
+      "string": "直接退出"
+    },
+    "zh_CN": {
+      "string": "直接退出"
+    },
+    "zh_TW": {
+      "string": "直接退出"
+    }
+  },
+  "level": {
+    "en_US": {
+      "string": "调查等级提升"
+    },
+    "ja_JP": {
+      "string": "调查等级提升"
+    },
+    "ko_KR": {
+      "string": "调查等级提升"
+    },
+    "zh_CN": {
+      "string": "调查等级提升"
+    },
+    "zh_TW": {
+      "string": "调查等级提升"
+    }
+  },
+  "level_exp": {
+    "en_US": {
+      "pattern": "下一等级\\((\\d+)/(\\d+)\\)"
+    },
+    "ja_JP": {
+      "pattern": "下一等级\\((\\d+)/(\\d+)\\)"
+    },
+    "ko_KR": {
+      "pattern": "下一等级\\((\\d+)/(\\d+)\\)"
+    },
+    "zh_CN": {
+      "pattern": "下一等级\\((\\d+)/(\\d+)\\)"
+    },
+    "zh_TW": {
+      "pattern": "下一等级\\((\\d+)/(\\d+)\\)"
+    }
+  },
+  "party": {
+    "en_US": {
+      "string": "编队"
+    },
+    "ja_JP": {
+      "string": "编队"
+    },
+    "ko_KR": {
+      "string": "编队"
+    },
+    "zh_CN": {
+      "string": "编队"
+    },
+    "zh_TW": {
+      "string": "编队"
+    }
+  },
+  "proceed": {
+    "en_US": {
+      "string": "点击继续"
+    },
+    "ja_JP": {
+      "string": "点击继续"
+    },
+    "ko_KR": {
+      "string": "点击继续"
+    },
+    "zh_CN": {
+      "string": "点击继续"
+    },
+    "zh_TW": {
+      "string": "点击继续"
+    }
+  },
+  "quick": {
+    "en_US": {
+      "string": "快捷编队"
+    },
+    "ja_JP": {
+      "string": "快捷编队"
+    },
+    "ko_KR": {
+      "string": "快捷编队"
+    },
+    "zh_CN": {
+      "string": "快捷编队"
+    },
+    "zh_TW": {
+      "string": "快捷编队"
+    }
+  },
+  "reward": {
+    "en_US": {
+      "string": "调查奖励"
+    },
+    "ja_JP": {
+      "string": "调查奖励"
+    },
+    "ko_KR": {
+      "string": "调查奖励"
+    },
+    "zh_CN": {
+      "string": "调查奖励"
+    },
+    "zh_TW": {
+      "string": "调查奖励"
+    }
+  },
+  "save": {
+    "en_US": {
+      "string": "确认编队"
+    },
+    "ja_JP": {
+      "string": "确认编队"
+    },
+    "ko_KR": {
+      "string": "确认编队"
+    },
+    "zh_CN": {
+      "string": "确认编队"
+    },
+    "zh_TW": {
+      "string": "确认编队"
+    }
+  },
+  "skill": {
+    "en_US": {
+      "string": "主动战斗技能"
+    },
+    "ja_JP": {
+      "string": "主动战斗技能"
+    },
+    "ko_KR": {
+      "string": "主动战斗技能"
+    },
+    "zh_CN": {
+      "string": "主动战斗技能"
+    },
+    "zh_TW": {
+      "string": "主动战斗技能"
+    }
+  }
+}

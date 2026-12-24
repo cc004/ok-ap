@@ -1,0 +1,257 @@
+{
+  "buff": {
+    "en_US": {
+      "string": "极锐"
+    },
+    "ja_JP": {
+      "string": "极锐"
+    },
+    "ko_KR": {
+      "string": "极锐"
+    },
+    "zh_CN": {
+      "string": "极锐"
+    },
+    "zh_TW": {
+      "string": "极锐"
+    }
+  },
+  "challenge": {
+    "en_US": {
+      "string": "开始挑战"
+    },
+    "ja_JP": {
+      "string": "开始挑战"
+    },
+    "ko_KR": {
+      "string": "开始挑战"
+    },
+    "zh_CN": {
+      "string": "开始挑战"
+    },
+    "zh_TW": {
+      "string": "开始挑战"
+    }
+  },
+  "close": {
+    "en_US": {
+      "string": "关闭"
+    },
+    "ja_JP": {
+      "string": "关闭"
+    },
+    "ko_KR": {
+      "string": "关闭"
+    },
+    "zh_CN": {
+      "string": "关闭"
+    },
+    "zh_TW": {
+      "string": "关闭"
+    }
+  },
+  "commission": {
+    "en_US": {
+      "string": "委托"
+    },
+    "ja_JP": {
+      "string": "委托"
+    },
+    "ko_KR": {
+      "string": "委托"
+    },
+    "zh_CN": {
+      "string": "委托"
+    },
+    "zh_TW": {
+      "string": "委托"
+    }
+  },
+  "echo": {
+    "en_US": {
+      "string": "恒溯"
+    },
+    "ja_JP": {
+      "string": "恒溯"
+    },
+    "ko_KR": {
+      "string": "恒溯"
+    },
+    "zh_CN": {
+      "string": "恒溯"
+    },
+    "zh_TW": {
+      "string": "恒溯"
+    }
+  },
+  "gather": {
+    "en_US": {
+      "string": "星协集会"
+    },
+    "ja_JP": {
+      "string": "星协集会"
+    },
+    "ko_KR": {
+      "string": "星协集会"
+    },
+    "zh_CN": {
+      "string": "星协集会"
+    },
+    "zh_TW": {
+      "string": "星协集会"
+    }
+  },
+  "go": {
+    "en_US": {
+      "string": "前往"
+    },
+    "ja_JP": {
+      "string": "前往"
+    },
+    "ko_KR": {
+      "string": "前往"
+    },
+    "zh_CN": {
+      "string": "前往"
+    },
+    "zh_TW": {
+      "string": "前往"
+    }
+  },
+  "mode": {
+    "en_US": {
+      "string": "塑流"
+    },
+    "ja_JP": {
+      "string": "塑流"
+    },
+    "ko_KR": {
+      "string": "塑流"
+    },
+    "zh_CN": {
+      "string": "塑流"
+    },
+    "zh_TW": {
+      "string": "塑流"
+    }
+  },
+  "pause": {
+    "en_US": {
+      "string": "时序暂停"
+    },
+    "ja_JP": {
+      "string": "时序暂停"
+    },
+    "ko_KR": {
+      "string": "时序暂停"
+    },
+    "zh_CN": {
+      "string": "时序暂停"
+    },
+    "zh_TW": {
+      "string": "时序暂停"
+    }
+  },
+  "retry": {
+    "en_US": {
+      "string": "重新挑战本间"
+    },
+    "ja_JP": {
+      "string": "重新挑战本间"
+    },
+    "ko_KR": {
+      "string": "重新挑战本间"
+    },
+    "zh_CN": {
+      "string": "重新挑战本间"
+    },
+    "zh_TW": {
+      "string": "重新挑战本间"
+    }
+  },
+  "squad": {
+    "en_US": {
+      "string": "预设编队"
+    },
+    "ja_JP": {
+      "string": "预设编队"
+    },
+    "ko_KR": {
+      "string": "预设编队"
+    },
+    "zh_CN": {
+      "string": "预设编队"
+    },
+    "zh_TW": {
+      "string": "预设编队"
+    }
+  },
+  "tide": {
+    "en_US": {
+      "string": "汐变"
+    },
+    "ja_JP": {
+      "string": "汐变"
+    },
+    "ko_KR": {
+      "string": "汐变"
+    },
+    "zh_CN": {
+      "string": "汐变"
+    },
+    "zh_TW": {
+      "string": "汐变"
+    }
+  },
+  "tier": {
+    "en_US": {
+      "string": "影IV"
+    },
+    "ja_JP": {
+      "string": "影IV"
+    },
+    "ko_KR": {
+      "string": "影IV"
+    },
+    "zh_CN": {
+      "string": "影IV"
+    },
+    "zh_TW": {
+      "string": "影IV"
+    }
+  },
+  "title": {
+    "en_US": {
+      "string": "日渡尘影"
+    },
+    "ja_JP": {
+      "string": "日渡尘影"
+    },
+    "ko_KR": {
+      "string": "日渡尘影"
+    },
+    "zh_CN": {
+      "string": "日渡尘影"
+    },
+    "zh_TW": {
+      "string": "日渡尘影"
+    }
+  },
+  "wave": {
+    "en_US": {
+      "string": "波次"
+    },
+    "ja_JP": {
+      "string": "波次"
+    },
+    "ko_KR": {
+      "string": "波次"
+    },
+    "zh_CN": {
+      "string": "波次"
+    },
+    "zh_TW": {
+      "string": "波次"
+    }
+  }
+}

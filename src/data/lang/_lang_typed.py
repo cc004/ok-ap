@@ -19,6 +19,55 @@ else:
     _LangModuleBaseT = object
 
 
+class AbyssSurveyModule(_LangModuleBaseT):
+    """abyss_survey — OCR 语言节点（值取自 zh_CN）"""
+
+    buff: str
+    """极锐"""
+
+    challenge: str
+    """开始挑战"""
+
+    close: str
+    """关闭"""
+
+    commission: str
+    """委托"""
+
+    echo: str
+    """恒溯"""
+
+    gather: str
+    """星协集会"""
+
+    go: str
+    """前往"""
+
+    mode: str
+    """塑流"""
+
+    pause: str
+    """时序暂停"""
+
+    retry: str
+    """重新挑战本间"""
+
+    squad: str
+    """预设编队"""
+
+    tide: str
+    """汐变"""
+
+    tier: str
+    """影IV"""
+
+    title: str
+    """日渡尘影"""
+
+    wave: str
+    """波次"""
+
+
 class ChiyoModule(_LangModuleBaseT):
     """chiyo — OCR 语言节点（值取自 zh_CN）"""
 
@@ -232,6 +281,61 @@ class KiboPairModule(_LangModuleBaseT):
 
     remaining_label: re.Pattern[str]
     """剩余.{0,4}(?:奇波|数量)"""
+
+
+class KiboSurveyModule(_LangModuleBaseT):
+    """kibo_survey — OCR 语言节点（值取自 zh_CN）"""
+
+    activate: str
+    """启用编队"""
+
+    choose: str
+    """角色选择"""
+
+    codex: str
+    """星临图志"""
+
+    confirm: str
+    """确认"""
+
+    ecology: str
+    """生态记录"""
+
+    edit: str
+    """快速编队"""
+
+    house: re.Pattern[str]
+    """奇波小屋(\\d{1,2})号"""
+
+    inactive: str
+    """当前队伍预设尚未启用"""
+
+    leave: str
+    """直接退出"""
+
+    level: str
+    """调查等级提升"""
+
+    level_exp: re.Pattern[str]
+    """下一等级\\((\\d+)/(\\d+)\\)"""
+
+    party: str
+    """编队"""
+
+    proceed: str
+    """点击继续"""
+
+    quick: str
+    """快捷编队"""
+
+    reward: str
+    """调查奖励"""
+
+    save: str
+    """确认编队"""
+
+    skill: str
+    """主动战斗技能"""
 
 
 class LoginModule(_LangModuleBaseT):
@@ -471,6 +575,7 @@ class SkipDialogModule(_LangModuleBaseT):
 class _LangAccessorTyped:
     """self.lang 的类型化声明（仅类型提示，运行时由 __getattr__ 动态加载）"""
 
+    abyss_survey: AbyssSurveyModule
     chiyo: ChiyoModule
     cloud_route: CloudRouteModule
     commission: CommissionModule
@@ -479,6 +584,7 @@ class _LangAccessorTyped:
     home_production: HomeProductionModule
     kibo_hut: KiboHutModule
     kibo_pair: KiboPairModule
+    kibo_survey: KiboSurveyModule
     login: LoginModule
     map_names: MapNamesModule
     map_ui: MapUiModule
