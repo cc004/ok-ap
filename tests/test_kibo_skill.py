@@ -34,6 +34,18 @@ class SurveyTests(unittest.TestCase):
         cfg = task_options(target, {"每日调查分钟": 12, "调查次数档位": "3"}, "")
         self.assertEqual((cfg["调查备用小队"], cfg["每日调查分钟"], cfg["调查次数档位"]), (9, 12, "3"))
 
+    def test_slot_glow_survives_warm_background_but_requires_a_unique_edge(self):
+        f = np.full((1080, 1920, 3), (144, 151, 146), np.uint8)
+        for slot, (x, y) in enumerate(kb.PET_CENTERS):
+            single = f.copy()
+            single[y + 15 : y + 35, x + 51 : x + 57] = (236, 235, 191)
+            self.assertEqual(kb.selected_slot(single), slot)
+            single[y + 15 : y + 35, x + 68 : x + 74] = (236, 235, 191)
+            self.assertIsNone(kb.selected_slot(single))
+        for x, y in kb.PET_CENTERS[:2]:
+            f[y + 15 : y + 35, x + 51 : x + 57] = (236, 235, 191)
+        self.assertIsNone(kb.selected_slot(f))
+
     def test_exact_species_and_page_numbers(self):
         self.assertEqual(kb.species("异色菇噜噜"), "菇噜噜")
         for text in ("家园中", "苗鸡", "小芽狐骑乘", ""):
@@ -288,7 +300,7 @@ class AbyssSurveyTests(unittest.TestCase):
         def label(f, left, top, *args):
             if left == 1440:
                 return "确认编队"
-            if top == 745 and f == "card":
+            if top <= 820 <= args[1] and f == "card":
                 return "Lv.1Lv.1Lv.1"
             return ""
 

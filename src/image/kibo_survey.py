@@ -77,11 +77,13 @@ def counter(text):
 
 
 def selected_slot(frame):
-    # Only the selected portrait has a light cyan strip down its outer right edge.
+    # The glow fades into the scene at the top. Use the bright lower
+    # part of the strip and verify that it ends at the portrait edge.
     marked = []
     for i, (x, y) in enumerate(PET_CENTERS):
-        b, g, r = region(frame, x + 54, y - 4, 3, 45).mean((0, 1))
-        if b > 177 and g > 169 and b - r > 24:
+        b, g, r = region(frame, x + 54, y + 25, 3, 10).mean((0, 1))
+        outside = region(frame, x + 71, y + 25, 3, 10)[:, :, 0].mean()
+        if b > 215 and g > 208 and b - r > 24 and b - outside > 36:
             marked.append(i)
     return marked[0] if len(marked) == 1 else None
 
