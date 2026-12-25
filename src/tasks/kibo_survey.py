@@ -52,12 +52,17 @@ class Survey:
         if self.words.save not in self.text(f, 1440, 940, 1880, 1030):
             return False
         titles = self.task.ocr(box=self.region(320, 204, 1700, 417), frame=f, threshold=0.70)
-        if not any(kb.species(b.name) for b in titles):
-            return False
-        if self.text(f, 320, 700, 1700, 907).upper().count("LV.") < 2:
-            return False
-        self.tap(309, 265, 0.68)
-        return True
+        for title in titles:
+            if not kb.species(title.name):
+                continue
+            # Full-width OCR shrinks the small level labels. Anchor the crop to
+            # the card title so labels outside this card cannot count either.
+            left = max(0, round(title.x * 1920 / f.shape[1]) - 20)
+            levels = self.text(f, left, 700, min(left + 404, 1920), 907)
+            if levels.upper().count("LV.") >= 2:
+                self.tap(309, 265, 0.68)
+                return True
+        return False
 
     def show_house(self, slot, house=None):
         # The initial squad check never needs to page through the collection.

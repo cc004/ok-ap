@@ -347,21 +347,23 @@ class AbyssSurveyTests(unittest.TestCase):
 
     def test_tooltip_does_not_hide_house_after_a_dropped_click(self):
         s = self.s
-        s.frames = Mock(return_value=["unknown", "card", "card", "house"])
-        s.edit = lambda f: f != "unknown"
-        s.house = lambda f: 5 if f == "house" else None
+        card = np.zeros((1080, 1920, 3), np.uint8)
+        s.frames = Mock(return_value=["unknown", card, card, "house"])
+        s.edit = lambda f: f is card or f == "house"
+        s.house = lambda f: None if f is card else 5
 
         def label(f, left, top, *args):
             if left == 1440:
                 return "确认编队"
-            if top <= 820 <= args[1] and f == "card":
+            if f is card and top <= 820 <= args[1] and 800 < left < 860 and args[0] - left < 450:
                 return "Lv.1Lv.1Lv.1"
             return ""
 
         s.text = Mock(side_effect=label)
         title = Mock()
         title.name = "目绒兔"
-        self.task.ocr.return_value = [title]
+        title.x = 862
+        self.task.ocr.side_effect = lambda **kw: [title] if kw["frame"] is card else []
         s.tap = Mock()
         with patch.object(kb, "selected_slot", return_value=1), patch.object(kb, "names_on", return_value=True):
             self.assertEqual(s.show_house(1, 5), (5, "house"))
