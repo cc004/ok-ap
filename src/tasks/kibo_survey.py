@@ -151,16 +151,18 @@ class Survey:
             return
         exp = self.words.level_exp.search(line)
         band = int(exp[2]) if exp else None
-        title = ""
+        title_parts = []
         for box, text in zip(words, texts, strict=True):
             x, y = box.center()
             y = y * 1080 / f.shape[0]
             if y > 471 and (value := kb.counter(text)):
                 return (*value, band)
             if 435 <= y <= 505 and x * 1920 / f.shape[1] > 1420:
-                title += text
+                title_parts.append((y, x, text))
         # At the final tier the counter disappears. The target text also appears
         # on unfinished rows, so only a checked skill for this species counts.
+        # The OCR backend sometimes orders a wrapped "50" before the first line.
+        title = "".join(text for _, _, text in sorted(title_parts))
         last = kb.TIERS[-1]
         if title == f"累计释放{name}{self.words.skill}{last}次" and kb.skill_checked(f):
             return last, last, band

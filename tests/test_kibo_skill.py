@@ -154,6 +154,9 @@ class SurveyTests(unittest.TestCase):
         self.assertIsNone(self.s.detail(f, "松野鹿"))
         f[466:475, 1355:1367, 1] = 180
         self.assertEqual(self.s.detail(f, "松野鹿"), (50, 50, None))
+        words.reverse()
+        self.assertEqual(self.s.detail(f, "松野鹿"), (50, 50, None))
+        words.reverse()
         self.assertIsNone(self.s.detail(f, "风剪鹰"))
         words[1].name = "累计释放小夜蝠主动战斗技能"
         self.assertIsNone(self.s.detail(f, "夜蝠"))
