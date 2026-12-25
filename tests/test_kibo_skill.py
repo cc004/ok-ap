@@ -138,6 +138,57 @@ class SurveyTests(unittest.TestCase):
         s.leave_panel("当前队伍预设尚未启用，您要直接退出吗?")
         s.tap.assert_called_once_with(1248, 661, 1)
 
+    def test_completed_skill_requires_its_own_tick_and_final_target(self):
+        f = np.zeros((1080, 1920, 3), np.uint8)
+
+        def word(text, x, y):
+            box = Mock()
+            box.name = text
+            box.center.return_value = (x, y)
+            return box
+
+        words = [word("生态记录", 1366, 406), word("累计释放松野鹿主动战斗技能", 1590, 459), word("50次", 1487, 482)]
+        self.task.ocr.return_value = words
+        self.assertIsNone(self.s.detail(f, "松野鹿"))
+        f[563:572, 1355:1367, 1] = 180  # Only the level row is checked.
+        self.assertIsNone(self.s.detail(f, "松野鹿"))
+        f[466:475, 1355:1367, 1] = 180
+        self.assertEqual(self.s.detail(f, "松野鹿"), (50, 50, None))
+        self.assertIsNone(self.s.detail(f, "风剪鹰"))
+        words[1].name = "累计释放小夜蝠主动战斗技能"
+        self.assertIsNone(self.s.detail(f, "夜蝠"))
+        words[1].name = "累计释放松野鹿主动战斗技能"
+        words[-1].name = "25次"
+        self.assertIsNone(self.s.detail(f, "松野鹿"))
+        words[-1].name = "50次"
+        words.append(word("25/50", 1491, 485))
+        self.assertEqual(self.s.detail(f, "松野鹿"), (25, 50, None))
+
+    def test_completed_single_line_is_credited_once_and_skipped(self):
+        f = np.zeros((1080, 1920, 3), np.uint8)
+        f[466:475, 1355:1367, 1] = 180
+        words = [Mock(), Mock(), Mock()]
+        for box, text, center in zip(
+            words,
+            ("下一等级(20/30)", "生态记录", "累计释放蒜绒主动战斗技能50次"),
+            ((1540, 273), (1366, 406), (1602, 471)),
+            strict=True,
+        ):
+            box.name = text
+            box.center.return_value = center
+        self.task.ocr.return_value = words
+        self.task.next_frame.return_value = f
+        self.s.codex = Mock(return_value=f)
+        self.s.field = Mock()
+        self.s.claim = Mock(return_value=False)
+        record = Mock(progress={"蒜绒": (25, 50, 30)}, data={"day": "2026-12-25"})
+        self.assertTrue(self.s.credit(record, ["蒜绒"], {"蒜绒": 25}))
+        self.assertEqual(record.progress["蒜绒"], (50, 50, 30))
+        self.assertEqual((self.s.total, self.s.steps), (25, 1))
+        self.assertEqual(plan.choose(["蒜绒"], record.progress, 50), [])
+        self.assertFalse(self.s.credit(record, ["蒜绒"], {"蒜绒": 50}))
+        self.assertEqual((self.s.total, self.s.steps), (25, 1))
+
     def test_progress_needs_two_matching_reads(self):
         s = self.s
         s.codex = Mock(return_value=1)

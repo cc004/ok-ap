@@ -76,6 +76,13 @@ def counter(text):
     return None
 
 
+def skill_checked(frame):
+    # A completed skill row has a small green tick over its dark AXP badge.
+    b, g, r = cv2.split(region(frame, 1362, 471, 17, 11).astype(np.int16))
+    tick = (g > 90) & (g - b > 28) & (g - r > 28)
+    return 0.08 < tick.mean() < 0.30
+
+
 def selected_slot(frame):
     # The glow fades into the scene at the top. Use the bright lower
     # part of the strip and verify that it ends at the portrait edge.

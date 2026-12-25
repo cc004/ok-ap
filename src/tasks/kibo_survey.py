@@ -150,9 +150,20 @@ class Survey:
         if name not in line or self.words.skill not in line or self.words.ecology not in line:
             return
         exp = self.words.level_exp.search(line)
+        band = int(exp[2]) if exp else None
+        title = ""
         for box, text in zip(words, texts, strict=True):
-            if box.center()[1] * 1080 / f.shape[0] > 471 and (value := kb.counter(text)):
-                return (*value, int(exp[2]) if exp else None)
+            x, y = box.center()
+            y = y * 1080 / f.shape[0]
+            if y > 471 and (value := kb.counter(text)):
+                return (*value, band)
+            if 435 <= y <= 505 and x * 1920 / f.shape[1] > 1420:
+                title += text
+        # At the final tier the counter disappears. The target text also appears
+        # on unfinished rows, so only a checked skill for this species counts.
+        last = kb.TIERS[-1]
+        if title == f"累计释放{name}{self.words.skill}{last}次" and kb.skill_checked(f):
+            return last, last, band
 
     def read(self, names):
         result = {}
