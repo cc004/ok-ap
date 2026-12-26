@@ -249,6 +249,14 @@ class AbyssSurvey(Survey):
                 self.codex()
         return result
 
+    def read_counts(self, names):
+        counts = self.read(sorted(names, key=kb.INDEX.__getitem__))
+        # Reopen only unconfirmed entries before skipping them for this run.
+        missing = set(names) - counts.keys()
+        if missing:
+            counts.update(self.read(sorted(missing, key=kb.INDEX.__getitem__)))
+        return counts
+
     def available(self, record):
         return (self.stock.keys() | set(record.team.get("members", []))) - self.skipped
 
@@ -303,7 +311,7 @@ class AbyssSurvey(Survey):
             if not todo:
                 break
             self.notice("核对 " + "、".join(todo))
-            result = self.read(sorted(todo, key=kb.INDEX.__getitem__))
+            result = self.read_counts(todo)
             record.progress.update(result)
             record.save()
             verified.update(result)
@@ -376,10 +384,7 @@ class AbyssSurvey(Survey):
 
     def credit(self, record, group, baseline):
         self.notice("复核 " + "、".join(group))
-        after = self.read(sorted(group, key=kb.INDEX.__getitem__))
-        missed = set(group) - after.keys()
-        if missed:
-            after.update(self.read(sorted(missed, key=kb.INDEX.__getitem__)))
+        after = self.read_counts(group)
         delta = {}
         for name in group:
             if name not in after or after[name][0] <= baseline[name]:

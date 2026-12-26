@@ -420,6 +420,16 @@ class AbyssSurveyTests(unittest.TestCase):
         s.assign.assert_called_once_with(1, "水灵仔", (2, 10))
         s.save_team.assert_called_once_with(9, self.record.team, ["风剪鹰", "水灵仔", "重岩蹄"])
 
+    def test_preflight_reopens_only_the_unconfirmed_entry_once(self):
+        s = self.s
+        s.collect = Mock(return_value={"水灵仔", "怯影之翼"})
+        self.record.team["members"] = ["水灵仔", "怯影之翼"]
+        s.field = Mock()
+        s.read = Mock(side_effect=[{"水灵仔": (50, 50, 30)}, {"怯影之翼": (25, 50, 20)}])
+        self.assertEqual(s.select(self.record, 9, 50), ["怯影之翼"])
+        self.assertEqual(s.read.call_args_list, [call(["水灵仔", "怯影之翼"]), call(["怯影之翼"])])
+        self.assertFalse(s.skipped)
+
     def test_last_member_uses_original_third_slot_without_reassignment(self):
         s = self.s
         s.scanned = 45
