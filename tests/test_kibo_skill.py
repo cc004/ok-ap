@@ -332,16 +332,24 @@ class SurveyTests(unittest.TestCase):
         self.assertEqual(self.s.detail(f, "角斗蜥"), (0, 3, 20))
         self.assertIsNone(self.s.detail(f, "水灵仔"))
 
-    def test_fixed_skill_requires_matching_entry_exact_row_and_valid_counter(self):
+    def test_obscured_heading_accepts_wrapped_skill_only_with_matching_entry_and_counter(self):
         f = np.zeros((1080, 1920, 3), np.uint8)
         s = self.s
-        s.text = Mock(return_value="No.162角斗蜥")
-        s.lines = Mock(return_value=["累计释放角斗蜥主动战斗技能3次", "0/3"])
-        self.assertEqual(s.detail(f, "角斗蜥"), (0, 3, None))
-        self.assertIsNone(s.detail(f, "水灵仔"))
-        s.lines.return_value = ["累计释放角斗蜥主动战斗技能3次", "3/10"]
+        words = [Mock(), Mock(), Mock()]
+        for box, text, center in zip(
+            words,
+            ("25次", "累计释放角斗蜥主动战斗技能", "15/25"),
+            ((1486, 471), (1590, 448), (1488, 495)),
+            strict=True,
+        ):
+            box.name = text
+            box.center.return_value = center
+        self.task.ocr.return_value = words
+        s.text = Mock(return_value="No.161")
         self.assertIsNone(s.detail(f, "角斗蜥"))
-        s.lines.return_value = ["累计释放水灵仔主动战斗技能3次", "0/3"]
+        s.text.return_value = "No.162角斗蜥"
+        self.assertEqual(s.detail(f, "角斗蜥"), (15, 25, None))
+        words[2].name = "25/50"
         self.assertIsNone(s.detail(f, "角斗蜥"))
 
     def test_misread_requires_the_right_number_and_never_aliases_another_species(self):
