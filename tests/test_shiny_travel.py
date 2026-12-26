@@ -37,7 +37,7 @@ class TestShinyTravel(unittest.TestCase):
         locator.area.projection.rotation_deg = 0
         flight = Mock() if flying else None
         if flight:
-            flight.in_motion.return_value = lift, 0
+            flight.in_motion.side_effect = lambda frame, *_: (lift(frame) if callable(lift) else lift, 0)
         poses = [RoutePose((0, z), flying) for z in range(0, distance + 1, 2)]
         now = 0.0
         task.active_time.side_effect = lambda: now
@@ -68,6 +68,12 @@ class TestShinyTravel(unittest.TestCase):
                         call.send_key_up("w"),
                     ],
                 )
+
+    def test_lift_inside_a_sample_delays_switch_until_a_full_forward_sample(self):
+        self.scheduler._travel_seconds = 2.8
+        self.follow(flying=True, seconds=0.08, lift=lambda frame: int(frame[1] == 2))
+        # The first 6 m included Space. Only the next 6 m count.
+        self.team.assert_called_once_with((0, 12))
 
     def test_no_switch_during_editor_preview_lift_descent_braking_or_missing_fixes(self):
         self.task.running_route_key = None

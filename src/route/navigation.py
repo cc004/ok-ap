@@ -848,7 +848,10 @@ class RouteNavigationMixin(_RouteNavigationBase):
         travel_time = 14 + line.lengths[-1] / 1.5
         finish_by = now + travel_time
         cutscene_allowance = 60.0
+        forward_since = None
         for frame in self.loop(time_out=travel_time + cutscene_allowance, raise_if_time_out=False):
+            # Early exits and refused inputs break the uninterrupted forward interval.
+            prior_forward, forward_since = forward_since, None
             here = locator.locate(frame, radius=33)
             now = self.active_time()
             if now >= finish_by:
@@ -880,7 +883,8 @@ class RouteNavigationMixin(_RouteNavigationBase):
                 after_transition = False
             displacement = math.dist(here, sample_position)
             moving_fix = False
-            elapsed = now - sampled_at
+            sample_start = sampled_at
+            elapsed = now - sample_start
             if elapsed >= 0.23:
                 if displacement > 0.55:
                     course = _turn(here[0] - sample_position[0], here[1] - sample_position[1])
@@ -1097,15 +1101,15 @@ class RouteNavigationMixin(_RouteNavigationBase):
             moving = keys.set(*wanted)
             if not self._can_drive():
                 continue
+            if moving and not braking and not translating and wanted == ["w"]:
+                forward_since = now if prior_forward is None else prior_forward
             # The switch animation can swallow key-up. Leave room to brake before
             # landings and stops, and never combine a travel action with lift or Ctrl.
             if (
-                moving
-                and moving_fix
+                moving_fix
                 and elapsed <= 0.65
-                and not braking
-                and not translating
-                and wanted == ["w"]
+                and forward_since is not None
+                and forward_since <= sample_start
                 and remaining >= 12
                 and self.running_route_key
                 and self.scheduler is not None
