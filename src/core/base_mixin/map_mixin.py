@@ -195,22 +195,28 @@ class MapMixin(TaskMixinBase):
     def ensure_lowest_world_level(self):
         """Open the regional map and move left only on a verified difficulty screen."""
         self._open_player_map()
-        opened = applied = False
-        last_range = None
+        last_input = None
+        retry_at = 0.0
         previous = None
         for frame in self.loop(time_out=25, raise_if_time_out=False):
             if frame is None:
                 previous = None
                 continue
             if self._map_text(frame, "region_title", TITLE):
+                previous = None
                 area = (0.0185, 0.1112, 0.1825, 0.2093)
                 if self._map_text(frame, "lowest_level", area):
                     self._return_map_hud()
                     return
-                if not opened and self._map_text(frame, "level_range", area):
-                    opened = self.click(0.156, 0.158, after_sleep=0.65) is not False
+                if (
+                    self.active_time() >= retry_at
+                    and self._map_text(frame, "level_range", area)
+                    and self.click(0.156, 0.158, after_sleep=0.65) is not False
+                ):
+                    last_input = "map"
+                    retry_at = self.active_time() + 0.6
                 continue
-            if not opened or applied:
+            if last_input is None:
                 continue
             action_area = (0.35, 0.744, 0.65, 0.887)
             enable = self._map_text(frame, "enable_level", action_area)
@@ -230,16 +236,22 @@ class MapMixin(TaskMixinBase):
                 previous = observation
                 self.sleep(0.15)
                 continue
-            if lowest:
-                if len(enable) == 1:
-                    applied = self.click(enable[0], after_sleep=0.8) is not False
-                elif current:
-                    applied = self.send_key("esc", down_time=0.08, after_sleep=0.5) is not False
-            elif value != last_range:
+            # A sent input can be swallowed. Recheck the current screen before retrying.
+            if last_input == observation and self.active_time() < retry_at:
+                self.sleep(0.1)
+                continue
+            if not lowest:
                 # The adjacent orb is always one level below the highlighted orb.
-                if self.click(0.271, 0.202, after_sleep=0.75) is not False:
-                    last_range = value
-                previous = None
+                sent = self.click(0.271, 0.202, after_sleep=0.75)
+            elif len(enable) == 1:
+                sent = self.click(enable[0], after_sleep=0.8)
+            elif current:
+                sent = self.send_key("esc", down_time=0.08, after_sleep=0.5)
+            else:
+                continue
+            if sent is not False:
+                last_input = observation
+                retry_at = self.active_time() + 0.6
         raise MapUnavailableError(self.tr("未能确认最低世界等级，已取消本次出发。"))
 
     def _read_map_position(self, area=None):

@@ -7,11 +7,17 @@ from src.data.lang import get_lang_accessor
 
 
 class WorldLevelTest(unittest.TestCase):
-    def play(self, frames, *, clicks=None, keys=None):
+    def play(self, frames, *, clicks=None, keys=None, tick=0.0):
         task = Mock()
         task.click.side_effect = clicks
         task.send_key.side_effect = keys
-        task.loop.return_value = frames
+
+        def feed():
+            for index, frame in enumerate(frames):
+                task.active_time.return_value = index * tick
+                yield frame
+
+        task.loop.return_value = feed()
         task.tr.side_effect = str
         task._map_text.side_effect = lambda frame, key, region: (
             [SimpleNamespace(name=frame[key])] if key in frame else []
@@ -60,6 +66,25 @@ class WorldLevelTest(unittest.TestCase):
         )
         self.assertEqual(self.task.send_key.call_count, 2)
         self.task._return_map_hud.assert_called_once()
+
+    def test_retry_only_after_unchanged_feedback(self):
+        region = {"region_title": "map", "level_range": "Lv.60 - Lv.90"}
+        high = {"current_level": "current", "level_range": "Lv.60 - Lv.90"}
+        low = {"enable_level": "apply", "lowest_level": "Lv.1 - Lv.50"}
+        current = {"current_level": "current", "lowest_level": "Lv.1 - Lv.50"}
+        self.play(
+            [region] * 4 + [high] * 5 + [low] * 5 + [current] * 5 + [{"region_title": "map", **current}], tick=0.25
+        )
+        self.assertEqual(self.task.click.call_count, 6)
+        self.assertEqual(self.task.send_key.call_count, 2)
+        self.task._return_map_hud.assert_called_once()
+
+    def test_map_breaks_consecutive_difficulty_observations(self):
+        region = {"region_title": "map", "level_range": "Lv.60 - Lv.90"}
+        low = {"enable_level": "apply", "lowest_level": "Lv.1 - Lv.50"}
+        with self.assertRaises(MapUnavailableError):
+            self.play([region, low, region, low])
+        self.task.click.assert_called_once_with(0.156, 0.158, after_sleep=0.65)
 
     def test_ambiguous_or_missing_level_does_not_authorize_change(self):
         higher = {"region_title": "map", "level_range": "Lv.60 - Lv.90"}
