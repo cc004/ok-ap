@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import hmac
+import re
 import secrets
 import socket
 import threading
@@ -27,6 +28,13 @@ _HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
+
+
+def page_labels(translate):
+    # The shipped HTML and JS use Chinese gettext ids as text nodes and string literals.
+    page = "\n".join((HERE / name).read_text(encoding="utf-8") for name in ("index.html", "app.js"))
+    keys = set(re.findall(r'[">]([\u4e00-\u9fff][^"<\n]*)["<]', page))
+    return {key: translate(key) for key in keys}
 
 
 def password_hash(password: str, salt: bytes | None = None) -> str:

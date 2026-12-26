@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import chdir
 from http.client import HTTPConnection
 from pathlib import Path
 from types import SimpleNamespace
@@ -144,6 +145,20 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(self.task._prepare_member.call_count, 2)
         self.assertEqual(self.task.run_route.call_count, 4)
 
+    def test_review_respects_skip_from_desktop(self):
+        self.task.queue_context = Mock(run=Mock(id="current"))
+        self.task.run_route = Mock(side_effect=[ShinyAlert("found", None, notification_frame=None), None])
+        self.task._prepare_member = Mock()
+
+        def review(task, alert):
+            task.skip_id = "current"
+            return True
+
+        self.ex.review_shiny = review
+        self.task._play_route(object())
+        self.task.run_route.assert_called_once()
+        self.task._prepare_member.assert_not_called()
+
     def test_close_does_not_resume_and_unrelated_pauses_propagate(self):
         self.task.run_route = Mock(side_effect=RoutePause("manual", None))
         with self.assertRaises(RoutePause):
@@ -250,10 +265,12 @@ class WebSettingsTest(unittest.TestCase):
         app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
         self.assertIsNotNone(app)
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "webui.json"
+        self.enterContext(chdir(path.parent))  # No i18n_src directory in a release.
         self.enterContext(patch("src.gui.webui_settings.WEBUI_FILE", path))
         server = self.enterContext(patch("src.webui.server.Server"))
         ex = executor()
-        ui = WebUI(ex, str)
+        tr = Mock(side_effect=str)
+        ui = WebUI(ex, tr)
         self.addCleanup(ui.close)
         form = WebSettings(ui)
         self.addCleanup(form.deleteLater)
@@ -268,6 +285,8 @@ class WebSettingsTest(unittest.TestCase):
         form.password.setText("test-local-only")
         form.save()
         self.assertNotIn("test-local-only", path.read_text())
+        for label in ("连接面板", "运行中", "关闭", "误报，继续"):
+            tr.assert_any_call(label)
         self.assertEqual(server.call_args.args[1:], (False, 8844))
         ui.close()
         restored = WebUI(ex, str)

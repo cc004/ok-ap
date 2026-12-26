@@ -136,6 +136,8 @@ class SuperQueueTask(BaseRouteTask):
                 if not review or not review(self, alert):
                     raise
             self.executor.check_enabled()
+            if self.queue_context and self.skip_id == self.queue_context.run.id:
+                return
             self._prepare_member()
 
     def run_patrol(self, folder):

@@ -3,7 +3,6 @@
 import json
 import re
 from dataclasses import asdict, dataclass
-from pathlib import Path
 
 from ok.ui.qt.kit.buttons import Button
 from ok.ui.qt.kit.cards import Card
@@ -54,12 +53,10 @@ class WebUI:
             return
         try:
             from src.webui.monitor import Monitor
-            from src.webui.server import Dashboard, Server
+            from src.webui.server import Dashboard, Server, page_labels
 
             self.monitor = Monitor(self.executor, self.translate)
-            keys = json.loads(Path("i18n_src/webui.json").read_text(encoding="utf-8"))
-            labels = {key: self.translate(key) for key in (*keys, "关闭", "运行中", "已暂停", "退出登录")}
-            app = Dashboard(self.monitor, self.options.digest, labels)
+            app = Dashboard(self.monitor, self.options.digest, page_labels(self.translate))
             self.server = Server(app.app, self.options.lan, self.options.port)
         except (ImportError, RuntimeError, ValueError, OSError):
             self.close()
