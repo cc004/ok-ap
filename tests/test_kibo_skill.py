@@ -180,7 +180,7 @@ class SurveyTests(unittest.TestCase):
             box.name = text
             box.center.return_value = center
         self.task.ocr.return_value = words
-        self.task.next_frame.return_value = f
+        self.task.loop.return_value = [f]
         self.s.codex = Mock(return_value=f)
         self.s.field = Mock()
         self.s.claim = Mock(return_value=False)
@@ -195,7 +195,7 @@ class SurveyTests(unittest.TestCase):
     def test_progress_needs_two_matching_reads(self):
         s = self.s
         s.codex = Mock(return_value=1)
-        self.task.next_frame.side_effect = [2, 3]
+        self.task.loop.return_value = [2, 3]
         s.detail = Mock(side_effect=[(3, 10, 20), (4, 10, 20), (4, 10, 20)])
         self.assertEqual(s.read(["蒜鸟"]), {"蒜鸟": (4, 10, 20)})
 
@@ -211,6 +211,98 @@ class SurveyTests(unittest.TestCase):
         self.assertEqual(self.s.codex("木灵朵"), 1)
         self.task.click.assert_not_called()
         self.task.send_key.assert_not_called()
+
+    def test_locked_codex_recovers_to_grid_without_recording_zero(self):
+        s = self.s
+        s.frames = Mock(side_effect=[["grid", "unknown", "locked", "locked", "grid"], ["grid"]])
+        s.at = Mock(return_value=False)
+        s.text = lambda f, *args, **kwargs: "星临图志" + ("在世界中与奇波相遇解锁该条目" if f == "locked" else "")
+        s.codex_grid = lambda f: 0 if f == "grid" else None
+        s.detail = Mock()
+        self.assertEqual(s.read(["糖啾啾"]), {})
+        s.detail.assert_not_called()
+        self.assertEqual(self.task.send_key.call_args_list, [call("esc", down_time=0.1)] * 2)
+        self.task.click.assert_called_once()
+
+    def test_unconfirmed_codex_stops_on_grid_after_dropped_clicks(self):
+        s = self.s
+        s.frames = Mock(return_value=["grid"] * 5)
+        s.at = Mock(return_value=False)
+        s.text = Mock(return_value="星临图志")
+        s.codex_grid = Mock(return_value=0)
+        self.assertIsNone(s.codex("糖啾啾"))
+        self.assertEqual(self.task.click.call_count, 3)
+        self.task.send_key.assert_not_called()
+
+    def test_wrapped_skill_and_badge_are_separate_from_other_rows(self):
+        f = np.zeros((1080, 1920, 3), np.uint8)
+
+        def word(text, x, y):
+            item = Mock()
+            item.name = text
+            item.center.return_value = (x, y)
+            return item
+
+        header = [word("下一等级(0/20)", 1541, 263), word("生态记录", 1365, 401)]
+        row = [
+            word("能3次", 1490, 467),
+            word("AXP +10", 1378, 467),
+            word("累计释放跳跳稻草人主动战斗技", 1599, 444),
+            word("0/3", 1480, 491),
+        ]
+        self.task.ocr.return_value = header + row
+        self.assertEqual(self.s.detail(f, "跳跳稻草人"), (0, 3, 20))
+        self.task.ocr.side_effect = [header, row]
+        self.assertEqual(self.s.detail(f, "跳跳稻草人"), (0, 3, 20))
+        self.task.ocr.side_effect = None
+        row[-1].name = "4/10"
+        self.assertIsNone(self.s.detail(f, "跳跳稻草人"))
+        row[0].name = "能10次"
+        row[-1].center.return_value = (1480, 558)
+        self.assertIsNone(self.s.detail(f, "跳跳稻草人"))
+
+    def test_misread_requires_the_right_number_and_never_aliases_another_species(self):
+        self.assertFalse(kb.entry_matches("No.83B乌尔·狼神降临", "乌尔"))
+        self.assertFalse(kb.entry_matches("小夜蝠", "夜蝠"))
+        self.assertTrue(kb.entry_matches("N0.129咩鸣狼", "咩呜狼"))
+        f = np.zeros((1080, 1920, 3), np.uint8)
+        words = [Mock(), Mock(), Mock()]
+        for box, text, center in zip(
+            words,
+            ("生态记录", "累计释放咩鸣狼主动战斗技能3次", "0/3"),
+            ((1365, 394), (1607, 448), (1479, 473)),
+            strict=True,
+        ):
+            box.name = text
+            box.center.return_value = center
+        self.task.ocr.return_value = words
+        self.s.text = Mock(return_value="No.128咩鸣狼")
+        self.assertIsNone(self.s.detail(f, "咩呜狼"))
+        self.s.text.return_value = "No.129咩鸣狼"
+        self.assertEqual(self.s.detail(f, "咩呜狼"), (0, 3, None))
+        words[1].name = "累计释放小夜蝠主动战斗技能3次"
+        self.assertIsNone(self.s.detail(f, "夜蝠"))
+
+    def test_unstable_reads_never_cross_loading_frames(self):
+        s = self.s
+        s.codex = Mock(return_value=1)
+        self.task.loop.return_value = [2, None, 3, 4]
+        s.detail = Mock(side_effect=[None, (3, 10, 20), (3, 10, 20), (4, 10, 20)])
+        self.assertEqual(s.read(["蒜鸟"]), {})
+
+    def test_house_badges_only_reread_unknown_names(self):
+        self.s.lines = Mock(side_effect=[["浮蝶", "星彩夜猫鸭", ""], ["星彩夜猫鸮", ""], ["焰哞哞"]])
+        f = np.zeros((1080, 1920, 3), np.uint8)
+        self.assertEqual(self.s.cards(f, indices=[1, 2, 3]), ["浮蝶", "星彩夜猫鸮", "焰哞哞"])
+        self.assertEqual([len(c.args[1]) for c in self.s.lines.call_args_list], [3, 2, 1])
+
+    def test_last_house_needs_previous_arrow_and_no_next(self):
+        f = np.full((1080, 1920, 3), 135, np.uint8)
+        self.assertFalse(kb.last_house(f))
+        f[665:675, 120:130] = 250
+        self.assertTrue(kb.last_house(f))
+        f[665:675, 1777:1787] = 250
+        self.assertFalse(kb.last_house(f))
 
 
 class AbyssSurveyTests(unittest.TestCase):
@@ -259,6 +351,7 @@ class AbyssSurveyTests(unittest.TestCase):
         s.prepare = s.hall
         s.apply = Mock(side_effect=[False, True])
         s.buff = lambda f: f == "buff"
+        s.waiting = Mock(return_value=False)
         s.tap = Mock()
         s.open_room(9)
         self.assertEqual(s.tap.call_args_list, [call(1180, 903, 0.95)] * 2 + [call(1516, 904, 1.23)])
@@ -273,6 +366,20 @@ class AbyssSurveyTests(unittest.TestCase):
         self.task.send_key.assert_called_once_with("w", down_time=1.57)
         self.task.click.assert_called_once()
 
+    def test_start_retries_only_while_approved_preparation_stays_visible(self):
+        s = self.s
+        s.frames = Mock(return_value=["menu", "prep", "prep", "prep", "loading", "prep", "buff"])
+        s.preset_menu = lambda f: f == "menu"
+        s.apply = Mock(return_value=True)
+        s.hall = s.prepare = lambda f: f == "prep"
+        s.buff = lambda f: f == "buff"
+        s.waiting = Mock(return_value=False)
+        s.tap = Mock()
+        self.task.is_loading_screen.side_effect = lambda f: f == "loading"
+        self.task.active_time.side_effect = [0, 1, 5]
+        s.open_room(9)
+        self.assertEqual(s.tap.call_args_list, [call(1516, 904, 1.23)] * 2)
+
     def test_click_retry_only_from_verified_pause(self):
         s = self.s
         s.frames = Mock(return_value=["room", "unknown", "paused", "paused", "buff"])
@@ -280,10 +387,88 @@ class AbyssSurveyTests(unittest.TestCase):
         s.paused = lambda f: f == "paused"
         s.buff = lambda f: f == "buff"
         s.waiting = Mock(return_value=False)
+        s.hall = Mock(return_value=False)
         s.tap = Mock()
         s.pause_room(True)
         s.tap.assert_called_once_with(1008, 734, 0.96)
         self.task.send_key.assert_called_once_with("esc", down_time=0.1)
+
+    def test_restart_retries_dropped_click_and_ignores_intermediate_frames(self):
+        s = self.s
+        s.frames = Mock(return_value=["paused", "paused", "unknown", "paused", "loading", "wait"])
+        self.task.is_loading_screen.side_effect = lambda f: f == "loading"
+        self.task.active_time.side_effect = [1, 1.5, 4]
+        s.paused = lambda f: f == "paused"
+        s.waiting = lambda f: f == "wait"
+        s.room = s.hall = s.buff = Mock(return_value=False)
+        s.tap = Mock()
+        self.assertTrue(s.pause_room(True))
+        self.assertEqual(s.tap.call_args_list, [call(1008, 734, 0.96)] * 2)
+        self.task.send_key.assert_not_called()
+
+    def test_stuck_restart_backs_out_and_rechecks_instead_of_casting_again(self):
+        s = self.s
+        s.frames = Mock(return_value=["paused"] * 4 + ["hall"])
+        self.task.active_time.side_effect = [1, 4, 7, 10]
+        s.paused = lambda f: f == "paused"
+        s.hall = s.card = lambda f: f == "hall"
+        s.waiting = s.buff = Mock(return_value=False)
+        s.tap = Mock()
+        self.assertFalse(s.pause_room(True))
+        self.assertEqual(s.tap.call_args_list, [call(1008, 734, 0.96)] * 3 + [call(535, 734, 0.96)])
+        self.task.active_time.side_effect = None
+        s.open_room = s.start = s.close_hall = Mock()
+        s.cast = Mock()
+        s.pause_room = Mock(return_value=False)
+        self.assertEqual(s.battle(self.record, list(self.record.progress), 9, 50, lambda: 500), 1)
+        self.assertEqual(s.cast.call_count, 3)
+        self.assertEqual(s.total, 0)
+
+    def test_assignment_rechecks_name_before_retry_and_waits_for_confirmation(self):
+        s = self.s
+        s.frames = Mock(return_value=["unknown", "faded", "ready", "selected"])
+        s.edit = lambda f: f != "unknown"
+        s.show_house = Mock(return_value=(3, "first"))
+        s.dismiss_card = Mock(return_value=False)
+        s.house = Mock(return_value=3)
+        s.cards = Mock(side_effect=[["水岩卫"], [""], ["水岩卫"], ["水岩卫"]])
+        s.tap = Mock()
+        with (
+            patch.object(kb, "selected_slot", return_value=2),
+            patch.object(kb, "names_on", return_value=True),
+            patch.object(kb, "selected_pet", side_effect=lambda f, i: f == "selected"),
+            patch.object(kb, "texture", return_value=18),
+        ):
+            s.assign(2, "水岩卫", (3, 12))
+        self.assertEqual(s.tap.call_count, 2)
+        s.show_house.assert_called_once_with(2, 3)
+
+    def test_changed_house_slot_never_gets_clicked(self):
+        s = self.s
+        s.frames = Mock(return_value=["new"] * 4)
+        s.edit = Mock(return_value=True)
+        s.show_house = Mock(return_value=(3, "first"))
+        s.house = Mock(return_value=3)
+        s.cards = Mock(return_value=["水岩灵"])
+        with (
+            patch.object(kb, "selected_slot", return_value=2),
+            patch.object(kb, "names_on", return_value=True),
+            self.assertRaises(ValueError),
+        ):
+            s.assign(2, "水岩卫", (3, 12))
+        self.task.click.assert_not_called()
+
+    def test_obscured_title_needs_panel_and_level_labels_after_selection(self):
+        f = np.zeros((1080, 1920, 3), np.uint8)
+        self.task.ocr.return_value = []
+        self.s.text = Mock(side_effect=lambda f, left, *_: "确认编队" if left == 1440 else "Lv.1Lv.1")
+        self.assertFalse(self.s.dismiss_card(f, 600))
+        f[414:704, 678:1082] = 224
+        self.assertFalse(self.s.dismiss_card(f))
+        self.assertTrue(self.s.dismiss_card(f, 600))
+        self.task.click.assert_called_once()
+        self.s.text = Mock(side_effect=lambda f, left, *_: "确认编队" if left == 1440 else "Lv.1")
+        self.assertFalse(self.s.dismiss_card(f, 600))
 
     def stage(self, remaining=500):
         s = self.s

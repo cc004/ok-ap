@@ -1,5 +1,7 @@
 """Inspect the reserve squad and verify skill counts in the codex."""
 
+from itertools import chain
+
 from src.data.page import page_commission, page_main, page_menu
 from src.image import kibo_survey as kb
 
@@ -21,8 +23,18 @@ class Survey:
         boxes = self.task.ocr_batch([self.region(*b) for b in bounds], frame=f, threshold=0.65)
         return [kb.normalize(b.name) if b else "" for b in boxes]
 
-    def cards(self, f, w=42, h=10):
-        return self.lines(f, [(x - w, y - h, x + w, y + h) for x, y in map(kb.slot_center, range(30))])
+    def cards(self, f, w=42, h=10, *, indices=range(30)):
+        centers = [kb.slot_center(i) for i in indices]
+        labels = self.lines(f, [(x - w, y - h, x + w, y + h) for x, y in centers])
+        for width, height, contrast in ((42, 10, True), (52, 13, False)):
+            missing = [i for i, label in enumerate(labels) if not kb.species(label)]
+            if not missing:
+                break
+            boxes = [(x - width, y - height, x + width, y + height) for x, y in (centers[i] for i in missing)]
+            for i, word in zip(missing, self.lines(kb.label_image(f, contrast=contrast), boxes), strict=True):
+                if kb.species(word):
+                    labels[i] = word
+        return labels
 
     def tap(self, x, y, delay=0.62):
         self.task.click(x / 1920, y / 1080, down_time=0.075)
@@ -46,11 +58,19 @@ class Survey:
         m = self.words.house.search(self.text(f, 820, 370, 1100, 450))
         return int(m[1]) if m and self.edit(f) else None
 
-    def dismiss_card(self, f):
+    def dismiss_card(self, f, slot_x=None):
         # A pet tooltip can cover the last digit of the house number or
         # obscure the grid. Verify its title and skill row before dismissing.
         if self.words.save not in self.text(f, 1440, 940, 1880, 1030):
             return False
+        # The tooltip itself can hide the selected slot or have an unreadable name.
+        if (
+            slot_x is not None
+            and (left := kb.tooltip_left(f, slot_x)) is not None
+            and self.text(f, left, 700, left + 404, 907).upper().count("LV.") >= 2
+        ):
+            self.tap(309, 265, 0.68)
+            return True
         titles = self.task.ocr(box=self.region(320, 204, 1700, 417), frame=f, threshold=0.70)
         for title in titles:
             if not kb.species(title.name):
@@ -71,7 +91,7 @@ class Survey:
                 continue
             current = self.house(f)
             selected = kb.selected_slot(f)
-            if selected is not None and self.dismiss_card(f):
+            if self.dismiss_card(f):
                 continue
             if not current and self.words.choose not in self.text(f, 840, 369, 1080, 465):
                 continue
@@ -88,21 +108,30 @@ class Survey:
         page, index = spot
         x, y = kb.slot_center(index)
         sent = False
-        for f in self.frames(18, "assign " + name):
-            if not self.edit(f):
+        # Page travel must not use up the time for verifying the actual assignment.
+        _, first = self.show_house(slot, page)
+        mismatch = 0
+        for f in chain((first,), self.frames(12, "assign " + name)):
+            if self.task.is_loading_screen(f) or not self.edit(f):
                 continue
-            if not sent:
-                _, f = self.show_house(slot, page)
-            if sent and self.dismiss_card(f):
+            if sent and self.dismiss_card(f, x):
                 continue
-            if self.house(f) != page or kb.selected_slot(f) != slot:
+            if self.house(f) != page or kb.selected_slot(f) != slot or not kb.names_on(f):
                 continue
-            if kb.species(self.cards(f)[index]) != name:
-                raise ValueError("Kibo moved: " + name)
+            current = kb.species(self.cards(f, indices=[index])[0])
+            if current != name:
+                mismatch += 1
+                if mismatch >= 3:
+                    raise ValueError("Kibo moved or unreadable: " + name)
+                self.task.sleep(0.25)
+                continue
+            mismatch = 0
             if kb.selected_pet(f, index):
-                if sent and kb.texture(f, kb.PET_CENTERS[slot]) > 10:
+                if not sent:
+                    raise ValueError("Already assigned to a different member")
+                if kb.texture(f, kb.PET_CENTERS[slot]) > 10:
                     return
-                raise ValueError("Already assigned to a different member")
+                continue
             sent = True
             self.tap(x, y - 32, 0.99)
 
@@ -122,6 +151,7 @@ class Survey:
     def codex(self, name=None):
         index = kb.INDEX[name] if name else 0
         target, position = divmod(index, 21)
+        attempts = 0
 
         for f in self.frames(36, "codex " + (name or "")):
             if self.task.is_loading_screen(f):
@@ -134,43 +164,77 @@ class Survey:
                 page = self.codex_grid(f)
                 if page is None:
                     if self.words.ecology not in self.text(f, 1240, 358, 1624, 439):
+                        if self.words.locked in self.text(f, 530, 760, 1385, 870, threshold=0.68):
+                            if name and attempts:
+                                self.task.logger.info(f"Survey | {name} 图鉴未解锁，跳过")
+                                name = None
+                            self.key("esc", 0.8)
                         continue
-                    if name and name in self.text(f, 21, 163, 765, 310):
+                    if name and kb.entry_matches(self.text(f, 21, 163, 765, 310), name):
                         return f
                     self.key("esc", 1)
                 elif name is None:
-                    return f
+                    return None if attempts else f
                 elif page != target:
                     self.tap(1855 if page < target else 61, 535, 0.82)
                 else:
+                    if attempts >= 3:
+                        self.task.logger.warning(f"Survey | {name} 详情未确认，跳过")
+                        return None
                     row, col = divmod(position, 7)
+                    attempts += 1
                     self.tap(223 + 241 * col, 246 + 284 * row, 1.45)
             elif self.at(page_commission, f):
                 self.key("esc", 0.95)
 
     def detail(self, f, name):
         words = self.task.ocr(box=self.region(1263, 217, 1818, 525), frame=f, threshold=0.67)
-        texts = [kb.normalize(box.name) for box in words]
-        line = "".join(texts)
-        if name not in line or self.words.skill not in line or self.words.ecology not in line:
+        line = "".join(kb.normalize(box.name) for box in words)
+        if self.words.ecology not in line:
             return
         exp = self.words.level_exp.search(line)
         band = int(exp[2]) if exp else None
+        result = self._skill_row(f, name, words)
+        if result is None:
+            # A second, tighter detection pass can separate a wrapped name from
+            # the badge. Apply the same identity, counter and final tick checks.
+            row = self.task.ocr(box=self.region(1442, 415, 1804, 519), frame=f, threshold=0.67)
+            result = self._skill_row(f, name, row)
+        if result:
+            return *result, band
+
+    def _skill_row(self, f, name, words):
         title_parts = []
-        for box, text in zip(words, texts, strict=True):
+        values = set()
+        for box in words:
+            text = kb.normalize(box.name)
             x, y = box.center()
             y = y * 1080 / f.shape[0]
-            if y > 471 and (value := kb.counter(text)):
-                return (*value, band)
-            if 435 <= y <= 505 and x * 1920 / f.shape[1] > 1420:
+            # Keep the AXP badge out of wrapped words such as 技 / 能3次.
+            if x * 1920 / f.shape[1] <= 1420 or not 425 <= y <= 510:
+                continue
+            if y >= 460 and (value := kb.counter(text)):
+                values.add(value)
+            else:
                 title_parts.append((y, x, text))
-        # At the final tier the counter disappears. The target text also appears
-        # on unfinished rows, so only a checked skill for this species counts.
-        # The OCR backend sometimes orders a wrapped "50" before the first line.
         title = "".join(text for _, _, text in sorted(title_parts))
-        last = kb.TIERS[-1]
-        if title == f"累计释放{name}{self.words.skill}{last}次" and kb.skill_checked(f):
-            return last, last, band
+        subject, skill, target = title.partition(self.words.skill)
+        if not skill or not subject.startswith("累计释放"):
+            return
+        observed = subject.removeprefix("累计释放")
+        if observed != name:
+            if not kb.possible_misread(observed, name):
+                return
+            header = self.text(f, 21, 163, 765, 310, threshold=0.68)
+            if kb.entry_number(header) != kb.CODEX[kb.INDEX[name]][0]:
+                return
+        if len(values) == 1:
+            have, goal = values.pop()
+            if target == f"{goal}次":
+                return have, goal
+        elif not values and target == f"{kb.TIERS[-1]}次" and kb.skill_checked(f):
+            # No counter at the final tier. Never infer it from the goal alone.
+            return kb.TIERS[-1], kb.TIERS[-1]
 
     def read(self, names):
         result = {}
@@ -179,10 +243,11 @@ class Survey:
             if f is None:
                 continue
             data = self.detail(f, name)
-            for _ in range(2):
-                self.task.sleep(0.25)
-                fresh = self.task.next_frame()
-                if fresh is None:
+            self.task.sleep(0.25)
+            for fresh in self.task.loop(3, raise_if_time_out=False):
+                if fresh is None or self.task.is_loading_screen(fresh):
+                    data = None
+                    self.task.sleep(0.1)
                     continue
                 later = self.detail(fresh, name)
                 if later and data == later:
@@ -190,6 +255,9 @@ class Survey:
                     self.task.logger.info(f"Survey | {name} {later[0]}/{later[1]}")
                     break
                 data = later
+                self.task.sleep(0.25)
+            else:
+                self.task.logger.warning(f"Survey | {name} 技能计数未连续确认，跳过")
         self.codex()
         return result
 

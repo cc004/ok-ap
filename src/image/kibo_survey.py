@@ -29,9 +29,33 @@ def species(text):
     return name if name in INDEX else None
 
 
+def entry_number(title):
+    match = re.match(r"N[O0][.,。]?(\d{1,3}[A-Z]?)(?!\d)", normalize(title).upper())
+    return match[1] if match else None
+
+
+def entry_matches(title, name):
+    # Some OCR substitutions (咩呜狼 → 咩鸣狼) also occur in the heading.
+    # The printed number is unique even for forms like 83, 83A and 83B.
+    code = entry_number(title)
+    if code:
+        return code == CODEX[INDEX[name]][0]
+    return name in title and not any(other in title for other in INDEX if name in other and other != name)
+
+
+def possible_misread(text, name):
+    return text not in _counts and len(text) == len(name) and sum(a != b for a, b in zip(text, name, strict=True)) == 1
+
+
 def slot_center(index):
     row, col = divmod(index, 10)
     return round(311 + 144.6 * col), round(547 + 146.5 * row)
+
+
+def label_image(frame, *, contrast):
+    # White lettering on dark badges is easier to read inverted on some streams.
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    return cv2.addWeighted(gray, -2.1, gray, 0, 444) if contrast else cv2.bitwise_not(gray)
 
 
 def region(frame, x, y, w, h):
@@ -52,6 +76,23 @@ def texture(frame, point, size=26):
 def names_on(frame):
     button = region(frame, 574, 1012, 10, 9).astype(np.int16)
     return (button[:, :, 2] - button[:, :, 0] > 70).mean() > 0.47
+
+
+def last_house(frame):
+    # Both arrows disappear during transitions. Require the previous arrow.
+    def arrow(x):
+        pixels = region(frame, x, 670, 15, 19)
+        return np.mean(np.min(pixels, axis=2) > 238)
+
+    return 0.04 < arrow(125) < 0.25 and arrow(1782) < 0.01
+
+
+def tooltip_left(frame, slot_x):
+    # Details open on the side of the selected badge with room for the card.
+    left = slot_x + 78 if slot_x < 960 else slot_x - 484
+    body = region(frame, left + 202, 559, 189, 145)
+    if np.mean(np.min(body, axis=2) > 201) > 0.75:
+        return left
 
 
 def page_index(cells):

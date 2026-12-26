@@ -319,6 +319,9 @@ class KiboSurveyModule(_LangModuleBaseT):
     level_exp: re.Pattern[str]
     """下一等级\\((\\d+)/(\\d+)\\)"""
 
+    locked: str
+    """与奇波相遇解锁该条目"""
+
     party: str
     """编队"""
 

@@ -86,20 +86,34 @@ class AbyssSurvey(Survey):
 
     def open_room(self, preset):
         approved = False
-        submitted = False
+        submissions = 0
+        next_submit = 0
         self.task.ui_ensure(page_commission)
         for f in self.frames(110, "abyss selection"):
             if self.task.is_loading_screen(f):
+                if submissions:
+                    approved = False
                 continue
-            if self.preset_menu(f):
-                approved = bool(self.apply(f, preset))
-            elif self.hall(f):
-                if submitted:
+            if submissions:
+                if self.buff(f) or self.waiting(f):
+                    return
+                if not approved or not self.hall(f) or not self.prepare(f):
+                    approved = False
                     continue
-                if self.prepare(f):
+            elif self.preset_menu(f):
+                approved = bool(self.apply(f, preset))
+                continue
+            if submissions or self.hall(f):
+                if submissions or self.prepare(f):
                     if approved:
+                        now = self.task.active_time()
+                        if now < next_submit:
+                            continue
+                        if submissions >= 3:
+                            raise TimeoutError("Kibo survey: challenge not accepted")
+                        submissions += 1
+                        next_submit = now + 4
                         self.tap(1516, 904, 1.23)
-                        submitted = True
                     else:
                         self.tap(1180, 903, 0.95)
                 elif self.card(f):
@@ -110,9 +124,6 @@ class AbyssSurvey(Survey):
                     word in self.text(f, 60, 88, 471, 181) for word in (self.abyss_words.tide, self.abyss_words.echo)
                 ):
                     self.key("esc", 1.32)
-            elif submitted:
-                if self.buff(f) or self.waiting(f):
-                    return
             elif self.abyss_words.commission in self.text(f, 10, 4, 239, 91):
                 if self.abyss_words.title in self.text(f, 1430, 450, 1831, 597):
                     self.tap(1575, 654, 2.12)
@@ -181,19 +192,31 @@ class AbyssSurvey(Survey):
                 pulses += 1
 
     def pause_room(self, retry):
-        sent = False
+        attempts = 0
+        next_click = 0
+        restarting = retry
         for f in self.frames(95, "restart" if retry else "return"):
             if self.task.is_loading_screen(f):
                 continue
-            if not sent and self.paused(f):
-                self.tap(1008 if retry else 535, 734, 0.96)
-                sent = True
-            elif sent:
+            if attempts:
                 if retry and (self.buff(f) or self.waiting(f)):
-                    return
-                if not retry and self.hall(f) and self.card(f):
-                    return
-            elif self.room(f):
+                    return True
+                if self.hall(f) and self.card(f):
+                    return False
+            if self.paused(f):
+                now = self.task.active_time()
+                if now < next_click:
+                    continue
+                if attempts >= 3:
+                    if not restarting:
+                        raise TimeoutError("Kibo survey: pause menu did not close")
+                    self.notice("重新挑战未响应，返回大厅复核本组")
+                    restarting = False
+                    attempts = 0
+                self.tap(1008 if restarting else 535, 734, 0.96)
+                next_click = now + 2.5
+                attempts += 1
+            elif not attempts and self.room(f):
                 self.key("esc", 0.59)
 
     def close_hall(self):
@@ -248,6 +271,19 @@ class AbyssSurvey(Survey):
             self.scanned = page
             if page % 5 == 0:
                 self.notice(f"已查 {page} 间小屋，找到 {len(self.stock)} 种")
+            if kb.last_house(f):
+                self.task.sleep(0.35)
+                fresh = self.task.next_frame()
+                if (
+                    fresh is not None
+                    and not self.task.is_loading_screen(fresh)
+                    and self.house(fresh) == page
+                    and kb.selected_slot(fresh) == 0
+                    and kb.names_on(fresh)
+                    and kb.last_house(fresh)
+                ):
+                    self.scanned = limit
+                    break
         self.restore_labels()
         self.field()
         return self.stock.keys() - blocked
@@ -321,8 +357,8 @@ class AbyssSurvey(Survey):
             ctx = getattr(self.task, "queue_context", None)
             retry = i + 1 < goal and remaining() > 72 and misses < 2 and not (ctx and ctx.should_yield())
             self.notice(f"{names} · 本组 {i + 1}/{goal} · 共确认 {self.total} 次")
-            self.pause_room(retry)
-            if not retry:
+            restarted = self.pause_room(retry)
+            if not retry or not restarted:
                 break
             self.task.logger.info(f"Abyss | room {i + 1} {self.task.active_time() - start:.1f}s")
         self.close_hall()
