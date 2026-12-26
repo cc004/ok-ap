@@ -18,7 +18,7 @@ import struct
 import time
 import winreg
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from functools import wraps
 from threading import Lock, RLock, Timer
 from typing import Any, cast
@@ -94,35 +94,6 @@ def device_uses_child_session(device_manager, device=None) -> bool:
         return False
     uses_fn = getattr(device_manager, "uses_child_session", None)
     return bool(callable(uses_fn) and uses_fn() is True)
-
-
-@contextmanager
-def track_child_session_launch(device_manager, on_launch: Callable[[], None]):
-    """Invoke ``on_launch`` if ``StartController._start_child_session`` calls ``launch`` on the agent."""
-    client_fn = getattr(device_manager, "child_session_client", None)
-    client = client_fn() if callable(client_fn) else None
-    if client is None or not callable(getattr(client, "call", None)):
-        yield
-        return
-    client_dict = getattr(client, "__dict__", None)
-    had_own_call = isinstance(client_dict, dict) and "call" in client_dict
-    original_call = client.call
-
-    def tracked_call(cmd, *args, **kwargs):
-        result = original_call(cmd, *args, **kwargs)
-        if cmd == "launch":
-            on_launch()
-        return result
-
-    client.call = tracked_call
-    try:
-        yield
-    finally:
-        if getattr(client, "call", None) is tracked_call:
-            if had_own_call:
-                client.call = original_call
-            else:
-                delattr(client, "call")
 
 
 def _serialized_input(method):
