@@ -13,7 +13,7 @@ from cv2.typing import MatLike
 from src.data.home_buildings import ITEM_DIR
 from src.data.home_forging import EQUIPMENT_TARGETS
 from src.data.home_orders import BACKPACK_ITEMS, PARTICLE_IDS
-from src.image.home_items import color_error, item_score, item_template, item_texture, reference_frame
+from src.image.home_items import color_error, item_grade, item_score, item_template, item_texture, reference_frame
 
 # All food subtypes share the first (all food) tab.
 TABS = {31: (526, 258), 32: (702, 258), 33: (879, 258), 34: (1054, 258), 203: (526, 363)}
@@ -100,7 +100,7 @@ def backpack_visible(frame: MatLike) -> bool:
     ref = reference_frame(frame)
     return bool(
         (ref[160:210, 334:1200].max(axis=2) < 110).mean() > 0.94
-        and (ref[210:760, 175:205].max(axis=2) < 110).mean() > 0.70
+        and (ref[210:760, 175:205].max(axis=2) < 130).mean() > 0.70
         and (active_tab(ref) is not None or active_equip_tab(ref) is not None)
     )
 
@@ -126,26 +126,27 @@ def _gallery(tab):
     return tuple(groups.values()), np.stack([_vector(item_texture(path)) for path in groups])
 
 
-def _grade(frame, x, y):
-    strip = frame[y + 80 : y + 91, x - 28 : x + 28].astype(np.int16)
-    blue, green, red = cv2.split(strip)
-    stars = (blue - red > 14) & (blue > green - 3) & (red < 215)
-    columns = np.flatnonzero(stars.sum(axis=0) >= 2)
-    return round((columns[-1] - columns[0] + 1) / 8.5) if columns.size else 0
-
-
 def _rows(frame):
     # The last scroll is clamped. Locate the top edge of the first card in
     # each complete row independently of both item art and rarity colour.
     side = frame[:, 269:358, 1][:, np.r_[:12, 77:89]].mean(axis=1)
-    edges = np.flatnonzero((side[1:] > 155) & (side[:-1] <= 155)) + 1
+    edges = np.flatnonzero((side[1:] > 155) & ((side[:-1] <= 155) | (np.diff(side) > 30))) + 1
     rows = []
     for y in edges:
         if (
             230 <= y <= 810
             and (not rows or y - rows[-1] > 110)
-            and side[y - 7 : y - 2].mean() < 140
             and side[y + 3 : y + 16].mean() > 155
+            and (
+                side[y - 7 : y - 2].mean() < 140
+                # 浅色场景会透过行间隙。按行距、卡片顶边反差和深色数量条确认末行。
+                or (
+                    rows
+                    and abs(y - rows[-1] - ROW_PITCH) <= 3
+                    and side[y + 3 : y + 16].mean() - side[y - 7 : y - 2].mean() > 30
+                    and side[y + 101 : y + 114].mean() < 120
+                )
+            )
         ):
             rows.append(int(y))
     # The selected card has a three pixel highlight around its edges.
@@ -184,7 +185,9 @@ def grid(frame, tab):
     cards = []
     for y in rows:
         for x in COLUMNS:
-            if frame[y + 8 : y + 76, x - 46 : x - 37, 1].mean() < 145:
+            face = frame[y + 8 : y + 76, x - 46 : x - 37, 1].mean()
+            badge = frame[y + 101 : y + 114, x - 45 : x - 32, 1].mean()
+            if face < 145 or face - badge < 50:
                 break
             cards.append((x, y))
     if not cards:
@@ -217,7 +220,7 @@ def grid(frame, tab):
             rarity = np.linalg.norm(RARITY_BGR - bar, axis=1).argmin()
             group = [key for key in group if BACKPACK_ITEMS[key].rarity == rarity]
         if any(BACKPACK_ITEMS[key].grade for key in group):
-            grade = _grade(frame, x, y)
+            grade = item_grade(frame, x, y + 89, 8.5)
             group = [key for key in group if BACKPACK_ITEMS[key].grade == grade]
         if group:
             cells.append(Cell(x, y, tuple(group)))

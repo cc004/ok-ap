@@ -22,12 +22,11 @@ from typing import Protocol, cast
 import numpy as np
 from ok import Logger, og
 
+from src.core.game_lifecycle import lifecycle_for
 from src.interaction import child_session_agent
 from src.interaction.child_session import (
     ChildSessionLogonGuard,
     GameChildSessionInteraction,
-    child_session_launch_arguments,
-    is_child_session_window,
     recover_stale_logon_guard,
 )
 
@@ -103,34 +102,27 @@ def install_child_session_patch() -> None:
         original_on_disconnected = ChildSessionTab._on_disconnected
         original_stop_session = ChildSessionTab.stop_session
 
-        def _resolve_game_exe_path(tab) -> str | None:
-            dm = getattr(tab, "device_manager", None)
-            if dm is None:
-                return None
-            device = dm.get_preferred_device()
-            path = dm.get_exe_path(device) if device else None
-            if not path:
-                cfg_path = (getattr(dm, "config", None) or {}).get("pc_full_path")
-                if cfg_path and os.path.exists(cfg_path):
-                    path = cfg_path
-            return path if path and os.path.exists(path) else None
+        def _controller_starting():
+            return getattr(getattr(og.app, "start_controller", None), "starting", False)
 
         def _launch_game_in_child_session(tab, session_id: int) -> None:
-            path = _resolve_game_exe_path(tab)
-            if not path:
-                logger.info(
-                    f"child session {session_id} ready, but game exe path is not configured; skipping auto-launch"
+            window_spec = host.window_spec(tab.windows_config or {})
+            lifecycle = lifecycle_for(tab.device_manager)
+            generation = tab._launch_generation
+
+            def current():
+                # Only read Python state here. Qt view access stays on the GUI thread.
+                return (
+                    not tab._disposed
+                    and not tab._stopping
+                    and tab._launch_generation == generation
+                    and tab._auto_launched_session == session_id
+                    and not _controller_starting()
                 )
-                return
-            args = child_session_launch_arguments(getattr(tab, "app_config", None), include_dx11=True)
-            window_spec = host.window_spec(getattr(tab, "windows_config", None) or {})
-            client = tab.device_manager.child_session_client()
 
             def _worker() -> None:
                 try:
-                    client.try_call("configure", window=window_spec)
-                    logger.info(f"auto-launching game in child session {session_id}: {path} {args}")
-                    client.call("launch", path=path, args=args, cwd=os.path.dirname(path))
+                    lifecycle.auto_start_child(session_id, window_spec, tab.app_config, current)
                 except Exception as exc:
                     logger.warning(f"auto-launch game in child session {session_id} failed: {exc}")
 
@@ -163,14 +155,17 @@ def install_child_session_patch() -> None:
                 and getattr(self, "_agent_ready", False)
                 and session is not None
                 and isinstance(info, dict)
-                and not info.get("exists")
-                and getattr(self, "_auto_launched_session", None) != session
             ):
-                self._auto_launched_session = session
-                if getattr(getattr(og, "start_controller", None), "starting", False):
-                    logger.info(f"child session {session} ready while StartController is starting; deferring launch")
-                else:
-                    _launch_game_in_child_session(self, session)
+                if info.get("exists") or lifecycle_for(self.device_manager).offline:
+                    self._auto_launched_session = session
+                elif getattr(self, "_auto_launched_session", None) != session:
+                    self._auto_launched_session = session
+                    if _controller_starting():
+                        logger.info(
+                            f"child session {session} ready while StartController is starting; deferring launch"
+                        )
+                    else:
+                        _launch_game_in_child_session(self, session)
             return result
 
         @wraps(original_on_disconnected)
@@ -261,11 +256,7 @@ def install_child_session_patch() -> None:
 
     @wraps(original_stop_hwnd)
     def stop_hwnd(self):
-        if is_child_session_window(self.hwnd_window):
-            logger.info("stop_hwnd in child session")
-            self.child_session_client().try_call("kill_game")
-            return
-        return original_stop_hwnd(self)
+        lifecycle_for(self).stop_window(self.hwnd_window)
 
     @wraps(original_report_window)
     def report_child_session_window(self, pc_device):

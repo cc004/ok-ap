@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
-from ok import WaitFailedException
+from ok import Box, WaitFailedException
 
 from src.data.home_buildings import HomeBuilding
 from src.home.buildings import BuildingNavigator
@@ -25,6 +25,26 @@ class CloudBuildingTests(unittest.TestCase):
         self.first = np.full((132, 240, 3), 60, dtype=np.uint8)
         self.last = self.first.copy()
         self.last[10:60, :, :] = 140
+
+    def test_open_rechecks_station_after_raid_notice(self):
+        target = Box(283, 598, 40, 40)
+        fresh = Box(286, 598, 40, 40)
+
+        def frames():
+            for self._now in (0, 6, 12):
+                yield self.first
+            yield self.last
+            yield "opened"
+
+        self.task.loop.return_value = frames()
+        self.nav.list_ready = Mock(side_effect=lambda frame: frame is self.last)
+        self.nav.on_building = Mock(side_effect=lambda frame, _: isinstance(frame, str))
+        self.nav.cards = Mock(return_value={0: fresh})
+        with patch("src.home.buildings.raid_notice_visible", side_effect=lambda frame: frame is self.first):
+            self.nav.open(HomeBuilding.HATCH_STATION, target)
+        self.task.loop.assert_called_once_with(100, raise_if_time_out=False)
+        self.nav.cards.assert_called_once_with(HomeBuilding.HATCH_STATION, self.last)
+        self.task.click_box.assert_called_once_with(fresh, after_sleep=0.6)
 
     def test_ignores_sprite_changes_at_top(self):
         animated = self.first.copy()
