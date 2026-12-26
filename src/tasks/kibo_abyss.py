@@ -1,5 +1,7 @@
 """Repeat the first room of the single-party Abyss for skill survey credit."""
 
+import math
+
 from src.combat.team_manager import TeamManager
 from src.data.page import page_commission, page_main
 from src.image import kibo_survey as kb
@@ -389,7 +391,7 @@ class AbyssSurvey(Survey):
         return bool(delta)
 
     def run(self, preset, minutes, cap, *, deadline=None):
-        if not 5 <= preset <= 10 or not 5 <= minutes <= 480 or cap not in kb.TIERS:
+        if not 5 <= preset <= 10 or (minutes != 0 and minutes < 5) or cap not in kb.TIERS:
             raise ValueError("Invalid survey settings")
         record = plan.Record(self.task, preset)
         previous = record.data.get("abyss", {})
@@ -402,7 +404,7 @@ class AbyssSurvey(Survey):
         self.notice("深渊 · 核对原队")
 
         def remaining():
-            available = minutes * 60 - record.elapsed()
+            available = math.inf if minutes == 0 else minutes * 60 - record.elapsed()
             return min(available, deadline()) if deadline is not None else available
 
         if remaining() < 180:

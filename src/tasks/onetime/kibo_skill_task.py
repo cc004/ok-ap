@@ -15,8 +15,9 @@ class KiboSkillTask(BaseGameTask):
             "仅简中服。请预留一支空白小队，在日渡尘影的塑流 IV 重开首间，调查奇波技能并领取图鉴奖励。"
         )
         self.default_config.update({"调查备用小队": 9, "每日调查分钟": 20, "调查次数档位": "15"})
+        self.config_description["每日调查分钟"] = "设为 0 时不限每日调查时长。"
         self.config_type = {
-            "每日调查分钟": {"min": 5, "max": 480, "step": 1},
+            "每日调查分钟": {"min": 0, "max": 24 * 60, "step": 5},
             "调查备用小队": {"min": 5, "max": 10, "step": 1},
             "调查次数档位": {"type": "drop_down", "options": [str(n) for n in kb.TIERS]},
         }

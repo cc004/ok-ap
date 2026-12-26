@@ -577,6 +577,27 @@ class AbyssSurveyTests(unittest.TestCase):
         self.task.send_key.assert_not_called()
         self.task.click.assert_not_called()
 
+    def test_unlimited_survey_ignores_elapsed_time_but_obeys_scheduled_stop(self):
+        s = self.s
+        self.record.elapsed.return_value = 9 * 3600
+        s.frames = Mock(return_value=["world"])
+        s.at = Mock(return_value=True)
+        s.squad = Mock(return_value=1)
+        s.field = Mock()
+        s.select = Mock(return_value=list(self.record.progress))
+        s.battle = Mock()
+        s.credit = Mock(return_value=True)
+        self.task.queue_context = Mock()
+        self.task.queue_context.should_yield.return_value = True
+        with patch.object(plan, "Record", return_value=self.record):
+            s.run(9, 20, 50)
+            s.run(9, 0, 50, deadline=lambda: 90)
+            s.select.assert_not_called()
+            s.run(9, 0, 50, deadline=lambda: 600)
+        s.battle.assert_called_once()
+        self.assertEqual(s.battle.call_args.args[-1](), 600)
+        s.credit.assert_called_once()
+
     def test_tooltip_does_not_hide_house_after_a_dropped_click(self):
         s = self.s
         card = np.zeros((1080, 1920, 3), np.uint8)
