@@ -150,6 +150,9 @@ class Survey:
                 cells[col] = item.name
         return kb.page_index(cells)
 
+    def ecology_visible(self, f):
+        return self.words.ecology in self.text(f, 1240, 358, 1624, 439)
+
     def codex(self, name=None):
         index = kb.INDEX[name] if name else 0
         target, position = divmod(index, 21)
@@ -165,7 +168,7 @@ class Survey:
             elif self.words.codex in self.text(f, 11, 6, 302, 92):
                 page = self.codex_grid(f)
                 if page is None:
-                    if self.words.ecology not in self.text(f, 1240, 358, 1624, 439):
+                    if not self.ecology_visible(f):
                         if self.words.locked in self.text(f, 530, 760, 1385, 870, threshold=0.68):
                             if name and attempts:
                                 self.task.logger.info(f"Survey | {name} 图鉴未解锁，跳过")
@@ -192,7 +195,8 @@ class Survey:
     def detail(self, f, name):
         words = self.task.ocr(box=self.region(1263, 217, 1818, 525), frame=f, threshold=0.67)
         line = "".join(kb.normalize(box.name) for box in words)
-        if self.words.ecology not in line:
+        # The character behind the panel can obscure half the heading in a wide OCR pass.
+        if self.words.ecology not in line and not self.ecology_visible(f):
             return
         exp = self.words.level_exp.search(line)
         band = int(exp[2]) if exp else None
@@ -252,13 +256,15 @@ class Survey:
                     self.task.sleep(0.1)
                     continue
                 later = self.detail(fresh, name)
-                if later and data == later:
-                    result[name] = later
+                # The optional level XP label can flicker independently of the skill row.
+                if later and data and data[:2] == later[:2]:
+                    result[name] = later if later[2] is not None else data
                     self.task.logger.info(f"Survey | {name} {later[0]}/{later[1]}")
                     break
                 data = later
                 self.task.sleep(0.25)
             else:
+                self.task.screenshot(f"KiboSurvey_Skill_{kb.INDEX[name]}", frame=f)
                 self.task.logger.warning(f"Survey | {name} 技能计数未连续确认，跳过")
         self.codex()
         return result

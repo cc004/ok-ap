@@ -246,6 +246,12 @@ class SurveyTests(unittest.TestCase):
         s.detail = Mock(side_effect=[(3, 10, 20), (4, 10, 20), (4, 10, 20)])
         self.assertEqual(s.read(["蒜鸟"]), {"蒜鸟": (4, 10, 20)})
 
+    def test_optional_xp_may_disappear_between_matching_skill_counts(self):
+        self.s.codex = Mock(return_value=1)
+        self.task.loop.return_value = [2]
+        self.s.detail = Mock(side_effect=[(15, 25, 20), (15, 25, None)])
+        self.assertEqual(self.s.read(["怯影之翼"]), {"怯影之翼": (15, 25, 20)})
+
     def test_loading_frame_is_not_an_empty_party(self):
         for level in (0, 170, 255):
             self.assertFalse(kb.new_party(np.full((1080, 1920, 3), level, dtype=np.uint8), 0))
@@ -308,6 +314,24 @@ class SurveyTests(unittest.TestCase):
         row[-1].center.return_value = (1480, 558)
         self.assertIsNone(self.s.detail(f, "跳跳稻草人"))
 
+    def test_partial_ecology_heading_requires_a_confirmed_tight_crop(self):
+        f = np.zeros((1080, 1920, 3), np.uint8)
+        words = [Mock(), Mock(), Mock(), Mock()]
+        for box, text, center in zip(
+            words,
+            ("下一等级(0/20)", "记录", "累计释放角斗蜥主动战斗技能3次", "0/3"),
+            ((1542, 268), (1383, 406), (1605, 459), (1479, 483)),
+            strict=True,
+        ):
+            box.name = text
+            box.center.return_value = center
+        self.task.ocr.return_value = words
+        self.s.text = Mock(return_value="记录")
+        self.assertIsNone(self.s.detail(f, "角斗蜥"))
+        self.s.text.return_value = "生态记录"
+        self.assertEqual(self.s.detail(f, "角斗蜥"), (0, 3, 20))
+        self.assertIsNone(self.s.detail(f, "水灵仔"))
+
     def test_misread_requires_the_right_number_and_never_aliases_another_species(self):
         self.assertFalse(kb.entry_matches("No.83B乌尔·狼神降临", "乌尔"))
         self.assertFalse(kb.entry_matches("小夜蝠", "夜蝠"))
@@ -359,8 +383,64 @@ class AbyssSurveyTests(unittest.TestCase):
         self.task.active_time.return_value = 1.0
         self.s = AbyssSurvey(self.task)
         self.record = Mock(
-            data={"day": "2026-12-24"}, progress={"风剪鹰": (12, 15, 20), "长尾啾": (0, 3, 20), "重岩蹄": (0, 3, 20)}
+            data={"day": "2026-12-24"},
+            team={"members": ["风剪鹰", "长尾啾", "重岩蹄"]},
+            progress={"风剪鹰": (12, 15, 20), "长尾啾": (0, 3, 20), "重岩蹄": (0, 3, 20)},
         )
+
+    def test_rotated_reserve_member_stays_available_after_last_house(self):
+        s = self.s
+        s.scanned = 44
+        s.initialize = Mock()
+        s.show_house = Mock(return_value=(45, "house"))
+        s.cards = Mock(return_value=["长尾啾", "水灵仔", "小黑小白"])
+        s.restore_labels = Mock()
+        s.field = Mock()
+        with (
+            patch.object(kb, "last_house", return_value=False),
+            patch.object(kb, "selected_pet", side_effect=lambda f, i: i < 2),
+        ):
+            s.collect(self.record, 9, 50)
+        self.assertEqual(s.stock, {"长尾啾": (45, 0), "小黑小白": (45, 2)})
+        self.record.team["members"] = ["小黑小白"]
+        self.assertEqual(s.collect(self.record, 9, 50), {"长尾啾", "小黑小白"})
+        s.show_house.assert_called_once()
+
+    def test_partial_replacement_keeps_existing_slots(self):
+        s = self.s
+        s.stock = {"水灵仔": (2, 10)}
+        s.collect = Mock(return_value={"水灵仔", "风剪鹰"})
+        s.read = Mock(return_value={"水灵仔": (25, 50, 30), "风剪鹰": (25, 50, 30)})
+        s.check_editor = Mock()
+        s.assign = Mock()
+        s.save_team = Mock()
+        s.restore_labels = Mock()
+        s.field = Mock()
+        self.assertCountEqual(s.select(self.record, 9, 50), ["风剪鹰", "水灵仔"])
+        s.assign.assert_called_once_with(1, "水灵仔", (2, 10))
+        s.save_team.assert_called_once_with(9, self.record.team, ["风剪鹰", "水灵仔", "重岩蹄"])
+
+    def test_last_member_uses_original_third_slot_without_reassignment(self):
+        s = self.s
+        s.scanned = 45
+        s.initialize = Mock()
+        s.restore_labels = Mock()
+        s.field = Mock()
+        s.assign = Mock()
+        self.record.progress = {"风剪鹰": (50, 50, 30), "长尾啾": (50, 50, 30), "重岩蹄": (49, 50, 20)}
+        s.read = Mock(return_value={"重岩蹄": (49, 50, 20)})
+        group = s.select(self.record, 9, 50)
+        self.assertEqual(group, ["重岩蹄"])
+        s.initialize.assert_called_once_with(9, self.record)
+        s.read.assert_called_once_with(["重岩蹄"])
+        s.assign.assert_not_called()
+        s.open_room = Mock()
+        s.start = Mock()
+        s.cast = Mock()
+        s.pause_room = Mock()
+        s.close_hall = Mock()
+        s.battle(self.record, group, 9, 50, lambda: 500)
+        s.cast.assert_called_once_with(2)
 
     def test_default_task_uses_abyss(self):
         t = KiboSkillTask(Mock(pause_start=None), Mock())

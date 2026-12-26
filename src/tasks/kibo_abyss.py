@@ -249,14 +249,16 @@ class AbyssSurvey(Survey):
                 self.codex()
         return result
 
+    def available(self, record):
+        return (self.stock.keys() | set(record.team.get("members", []))) - self.skipped
+
     def collect(self, record, preset, cap):
         # Grow the inventory as the early tiers run out. Only read local labels.
         self.initialize(preset, record)
         limit = 45
-        blocked = set(record.team.get("members", [])) | self.skipped
+        members = record.team.get("members", [])
         for page in range(self.scanned + 1, limit + 1):
-            available = self.stock.keys() - blocked
-            if len(plan.choose(available, record.progress, min(cap, 15), 12)) >= 12:
+            if len(plan.choose(self.available(record), record.progress, min(cap, 15), 12)) >= 12:
                 break
             try:
                 _, f = self.show_house(0, page)
@@ -268,7 +270,8 @@ class AbyssSurvey(Survey):
                 break
             for i, word in enumerate(self.cards(f)):
                 name = kb.species(word)
-                if name and not kb.selected_pet(f, i):
+                # Remember where to find our reserve pets after they rotate out.
+                if name and (name in members or not kb.selected_pet(f, i)):
                     self.stock.setdefault(name, (page, i))
             self.scanned = page
             if page % 5 == 0:
@@ -288,7 +291,7 @@ class AbyssSurvey(Survey):
                     break
         self.restore_labels()
         self.field()
-        return self.stock.keys() - blocked
+        return self.available(record)
 
     def select(self, record, preset, cap):
         candidates = self.collect(record, preset, cap)
@@ -309,13 +312,16 @@ class AbyssSurvey(Survey):
             if len(plan.choose(verified, verified, cap)) == 3:
                 break
         group = plan.choose(verified, verified, cap)
-        if not group:
+        members = list(record.team.get("members", []))
+        incoming = sorted((name for name in group if name not in members), key=self.stock.__getitem__)
+        if not incoming:
             self.field()
-            return []
-        group.sort(key=lambda n: self.stock[n])
+            return group
         self.notice("编队 " + "、".join(group))
         self.check_editor(preset, record.team)
-        for slot, name in enumerate(group):
+        # Retain matching members in their actual slots, including on partial teams.
+        free = [i for i in range(plan.PARTY_SIZE) if i >= len(members) or members[i] not in group]
+        for slot, name in zip(free, incoming, strict=False):
             try:
                 self.assign(slot, name, self.stock[name])
             except (ValueError, TimeoutError) as exc:
@@ -324,7 +330,8 @@ class AbyssSurvey(Survey):
                 self.stock.pop(name, None)
                 self.field()
                 return []
-        self.save_team(preset, record.team, group)
+            members[slot : slot + 1] = [name]
+        self.save_team(preset, record.team, members)
         record.save()
         self.check_editor(preset, record.team)
         self.restore_labels()
@@ -332,6 +339,7 @@ class AbyssSurvey(Survey):
         return group
 
     def battle(self, record, group, preset, cap, remaining):
+        slots = [(i, name) for i, name in enumerate(record.team["members"]) if name in group]
         wanted = plan.goals(group, record.progress, cap)
         goal = max(wanted.values())
         # A companion that finishes early can reach another tier in the
@@ -346,7 +354,7 @@ class AbyssSurvey(Survey):
             start = self.task.active_time()
             try:
                 self.start()
-                for slot, name in enumerate(group):
+                for slot, name in slots:
                     if i < wanted[name]:
                         self.cast(slot)
                 self.task.sleep(0.55)
@@ -421,9 +429,7 @@ class AbyssSurvey(Survey):
             while remaining() > 180:
                 group = self.select(record, preset, cap)
                 if not group:
-                    if self.scanned >= 45 and not plan.choose(
-                        self.stock.keys() - self.skipped - set(record.team.get("members", [])), record.progress, cap
-                    ):
+                    if self.scanned >= 45 and not plan.choose(self.available(record), record.progress, cap):
                         break
                     continue
                 if remaining() < 120:
