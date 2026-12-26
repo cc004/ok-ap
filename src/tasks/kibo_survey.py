@@ -2,8 +2,10 @@
 
 from itertools import chain
 
+from src.data.feature_list import FeatureList
 from src.data.page import page_commission, page_main, page_menu
 from src.image import kibo_survey as kb
+from src.image.panel_close import panel_close_visible
 
 
 class Survey:
@@ -274,6 +276,7 @@ class Survey:
             return preset, True
 
     def leave_panel(self, f):
+        """True on the field, False after an action, None on an unknown panel."""
         message = self.text(f, 639, 463, 1300, 594)
         if (
             self.words.inactive in message
@@ -281,18 +284,49 @@ class Survey:
             and self.text(f, 1100, 620, 1380, 709) == self.words.confirm
         ):
             self.tap(1248, 661, 1)
+        elif self.at(page_main, f):
+            return True
         elif self.edit(f) or self.at(page_menu, f) or self.team(f) or self.words.codex in self.text(f, 11, 6, 302, 92):
             self.key("esc", 1.04)
         elif self.at(page_commission, f):
             self.key("esc", 1.1)
-        elif self.at(page_main, f):
-            return True
+        else:
+            return None
         return False
 
+    def reward_visible(self, f):
+        return self.words.level in self.text(f, 790, 277, 1326, 408) and self.words.proceed in self.text(
+            f, 795, 925, 1165, 1045
+        )
+
     def field(self):
-        for f in self.frames(46, "field"):
-            if not self.task.is_loading_screen(f) and self.leave_panel(f):
-                return
+        last = None
+        try:
+            for f in self.frames(46, "field"):
+                if self.task.is_loading_screen(f):
+                    continue
+                last = f
+                # A delayed overlay can cover a still recognizable page. Only
+                # dismiss it here, never submit or credit another reward.
+                if self.task._handle_bond_level_up(f) or self.task.handle_claim_popup(f):
+                    self.task.sleep(0.8)
+                    continue
+                if self.reward_visible(f):
+                    self.tap(960, 985, 1.1)
+                    continue
+                result = self.leave_panel(f)
+                if result:
+                    return
+                if result is None and (
+                    panel_close_visible(f)
+                    or self.task.find_one(FeatureList.close_button, frame=f)
+                    or self.codex_grid(f) is not None
+                ):
+                    self.key("esc", 1.04)
+        except TimeoutError:
+            if last is not None:
+                self.task.screenshot("KiboSurvey_Field", frame=last)
+            raise
 
     def squad(self, target=None):
         chosen = False
@@ -405,11 +439,7 @@ class Survey:
                     idle += 1
                     if idle >= 2:
                         return seen
-            elif (
-                pending
-                and self.words.level in self.text(f, 790, 277, 1326, 408)
-                and self.words.proceed in self.text(f, 795, 925, 1165, 1045)
-            ):
+            elif pending and self.reward_visible(f):
                 if not seen:
                     items = self.task.ocr(box=self.region(610, 546, 1310, 638), frame=f, threshold=0.76)
                     self.task.logger.info(f"Survey | reward quantities {[b.name for b in items]}")

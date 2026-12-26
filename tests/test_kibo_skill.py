@@ -9,6 +9,7 @@ from ok import TaskDisabledException
 
 from src.config import config
 from src.data.lang import get_lang_accessor
+from src.data.page import page_main, page_menu
 from src.image import kibo_survey as kb
 from src.tasks import kibo_plan as plan
 from src.tasks.kibo_abyss import AbyssSurvey
@@ -137,6 +138,52 @@ class SurveyTests(unittest.TestCase):
         s.tap.assert_not_called()
         s.leave_panel("当前队伍预设尚未启用，您要直接退出吗?")
         s.tap.assert_called_once_with(1248, 661, 1)
+
+    def test_field_dismisses_late_rewards_before_using_the_next_frame(self):
+        s = self.s
+        reward = "调查等级提升点击继续"
+        s.frames = Mock(return_value=["loading", reward, reward, "popup", "bond", "menu", "world"])
+        self.task.is_loading_screen.side_effect = lambda f: f == "loading"
+        self.task._handle_bond_level_up.side_effect = lambda f: f == "bond"
+        self.task.handle_claim_popup.side_effect = lambda f: f == "popup"
+        s.at = Mock(side_effect=lambda page, f: page is (page_menu if f == "menu" else page_main))
+        s.text = Mock(side_effect=lambda f, *args: f)
+        s.key, s.tap, s.claim = Mock(), Mock(), Mock()
+        s.field()
+        self.assertEqual(s.tap.call_args_list, [call(960, 985, 1.1)] * 2)
+        s.key.assert_called_once_with("esc", 1.04)
+        s.claim.assert_not_called()
+        self.assertNotIn(call("loading"), self.task._handle_bond_level_up.call_args_list)
+
+    @patch("src.tasks.kibo_survey.panel_close_visible", side_effect=lambda f: f == "cross")
+    def test_field_rechecks_grid_and_exit_when_titles_are_unreadable(self, close):
+        s = self.s
+        s.frames = Mock(return_value=["grid", "grid", "unknown", "cross", "world"])
+        self.task._handle_bond_level_up.return_value = self.task.handle_claim_popup.return_value = False
+        self.task.find_one.return_value = None
+        s.text = Mock(return_value="")
+        s.at = Mock(side_effect=lambda page, f: page is page_main and f == "world")
+        s.codex_grid = lambda f: 0 if f == "grid" else None
+        s.key = Mock()
+        s.field()
+        self.assertEqual(s.key.call_args_list, [call("esc", 1.04)] * 3)
+        self.assertEqual(close.call_args_list, [call("grid"), call("grid"), call("unknown"), call("cross")])
+        self.task.click.assert_not_called()
+
+    def test_field_times_out_without_input_and_keeps_last_frame(self):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.task.loop.return_value = [None, frame, None]
+        self.task._handle_bond_level_up.return_value = self.task.handle_claim_popup.return_value = False
+        self.task.find_one.return_value = None
+        self.s.at = Mock(return_value=False)
+        with self.assertRaisesRegex(TimeoutError, "Kibo survey: field"):
+            self.s.field()
+        self.task.screenshot.assert_called_once_with("KiboSurvey_Field", frame=frame)
+        self.task.loop.side_effect = TaskDisabledException()
+        with self.assertRaises(TaskDisabledException):
+            self.s.field()
+        self.task.click.assert_not_called()
+        self.task.send_key.assert_not_called()
 
     def test_completed_skill_requires_its_own_tick_and_final_target(self):
         f = np.zeros((1080, 1920, 3), np.uint8)
