@@ -332,6 +332,18 @@ class SurveyTests(unittest.TestCase):
         self.assertEqual(self.s.detail(f, "角斗蜥"), (0, 3, 20))
         self.assertIsNone(self.s.detail(f, "水灵仔"))
 
+    def test_fixed_skill_requires_matching_entry_exact_row_and_valid_counter(self):
+        f = np.zeros((1080, 1920, 3), np.uint8)
+        s = self.s
+        s.text = Mock(return_value="No.162角斗蜥")
+        s.lines = Mock(return_value=["累计释放角斗蜥主动战斗技能3次", "0/3"])
+        self.assertEqual(s.detail(f, "角斗蜥"), (0, 3, None))
+        self.assertIsNone(s.detail(f, "水灵仔"))
+        s.lines.return_value = ["累计释放角斗蜥主动战斗技能3次", "3/10"]
+        self.assertIsNone(s.detail(f, "角斗蜥"))
+        s.lines.return_value = ["累计释放水灵仔主动战斗技能3次", "0/3"]
+        self.assertIsNone(s.detail(f, "角斗蜥"))
+
     def test_misread_requires_the_right_number_and_never_aliases_another_species(self):
         self.assertFalse(kb.entry_matches("No.83B乌尔·狼神降临", "乌尔"))
         self.assertFalse(kb.entry_matches("小夜蝠", "夜蝠"))

@@ -102,7 +102,7 @@ class Survey:
             elif not kb.names_on(f):
                 self.tap(543, 1013)
             elif house is not None and current != house:
-                self.tap(125 if current > house else 1782, 670, 0.58)
+                self.tap(125 if current > house else 1782, 670, 0.86)
             else:
                 return current, f
 
@@ -195,11 +195,10 @@ class Survey:
     def detail(self, f, name):
         words = self.task.ocr(box=self.region(1263, 217, 1818, 525), frame=f, threshold=0.67)
         line = "".join(kb.normalize(box.name) for box in words)
-        # The character behind the panel can obscure half the heading in a wide OCR pass.
-        if self.words.ecology not in line and not self.ecology_visible(f):
-            return
         exp = self.words.level_exp.search(line)
         band = int(exp[2]) if exp else None
+        if self.words.ecology not in line and not self.ecology_visible(f):
+            return self.fixed_skill(f, name, band)
         result = self._skill_row(f, name, words)
         if result is None:
             # A second, tighter detection pass can separate a wrapped name from
@@ -208,6 +207,18 @@ class Survey:
             result = self._skill_row(f, name, row)
         if result:
             return *result, band
+        return self.fixed_skill(f, name, band)
+
+    def fixed_skill(self, f, name, band):
+        # The animated model can obscure the heading. For a single-line row,
+        # independently require the printed ID, full wording and matching counter.
+        header = self.text(f, 21, 163, 765, 310, threshold=0.68)
+        if kb.entry_number(header) != kb.CODEX[kb.INDEX[name]][0]:
+            return
+        title, counter = self.lines(f, [(1460, 446, 1760, 474), (1460, 471, 1531, 497)])
+        value = kb.counter(counter)
+        if value and title == f"累计释放{name}{self.words.skill}{value[1]}次":
+            return *value, band
 
     def _skill_row(self, f, name, words):
         title_parts = []
