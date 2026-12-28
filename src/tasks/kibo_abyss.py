@@ -258,7 +258,7 @@ class AbyssSurvey(Survey):
         return counts
 
     def available(self, record):
-        return (self.stock.keys() | set(record.team.get("members", []))) - self.skipped
+        return (self.stock.keys() | set(record.team.get("members", []))) - self.skipped - {""}
 
     def collect(self, record, preset, cap):
         # Grow the inventory as the early tiers run out. Only read local labels.
@@ -329,6 +329,8 @@ class AbyssSurvey(Survey):
         self.check_editor(preset, record.team)
         # Retain matching members in their actual slots, including on partial teams.
         free = [i for i in range(plan.PARTY_SIZE) if i >= len(members) or members[i] not in group]
+        # Fill a confirmed vacancy before displacing an existing pet.
+        free.sort(key=lambda i: i >= len(members) or members[i] != "")
         for slot, name in zip(free, incoming, strict=False):
             try:
                 self.assign(slot, name, self.stock[name])

@@ -124,6 +124,25 @@ def skill_checked(frame):
     return 0.08 < tick.mean() < 0.30
 
 
+def vacant_slot(frame):
+    """Find a single empty stand by its white +, not just a missing sprite."""
+    vacant = [i for i, point in enumerate(PET_CENTERS) if texture(frame, point) < 10]
+    if len(vacant) != 1:
+        return None
+    slot = vacant[0]
+    x, y = PET_CENTERS[slot]
+    # The stand bobs vertically. Locate the horizontal stroke, then check
+    # the vertical stroke against the two sides above and below it.
+    badge = cv2.resize(region(frame, x + 17, y + 22, 10, 13), (20, 26)).mean(axis=2)
+    sides = badge[:, [4, 5, 15, 16]].mean(axis=1)
+    row = 8 + sides[8:19].argmax()
+    arms = [row - 5, row - 4, row + 4, row + 5]
+    background = sides[arms].mean()
+    if min(sides[row], badge[arms, 9:12].mean()) > max(195, background + 14):
+        return slot
+    return None
+
+
 def selected_slot(frame):
     # The glow fades into the scene at the top. Use the bright lower
     # part of the strip and verify that it ends at the portrait edge.
@@ -133,7 +152,10 @@ def selected_slot(frame):
         outside = region(frame, x + 71, y + 25, 3, 10)[:, :, 0].mean()
         if b > 215 and g > 208 and b - r > 24 and b - outside > 36:
             marked.append(i)
-    return marked[0] if len(marked) == 1 else None
+    if marked:
+        return marked[0] if len(marked) == 1 else None
+    # Selecting an empty stand opens the house without lighting the strip.
+    return vacant_slot(frame)
 
 
 def selected_pet(frame, index):
@@ -174,7 +196,9 @@ def lineup(frame):
     return [perceptual_hash(region(frame, *p, 32, 30)) for p in ROLE_CENTERS + PET_CENTERS]
 
 
-def matches(observed, expected):
+def matches(observed, expected, *, vacant=None):
     return len(expected) == len(observed) == 6 and all(
-        (a ^ b).bit_count() <= (6 if i < 3 else 12) for i, (a, b) in enumerate(zip(observed, expected, strict=True))
+        (a ^ b).bit_count() <= (6 if i < 3 else 12)
+        for i, (a, b) in enumerate(zip(observed, expected, strict=True))
+        if i < 3 or i - 3 != vacant
     )

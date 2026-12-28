@@ -394,9 +394,31 @@ class Survey:
             self.key("esc", 1.05)
             self.squad(preset)
             self.show_house(0)
+        members = team.get("members", [])
+        previous = None
         for f in self.frames(5, "unexpected squad members"):
-            if self.house(f) and kb.selected_slot(f) == 0 and kb.matches(kb.lineup(f), team["signature"]):
+            if self.task.is_loading_screen(f) or not self.house(f) or kb.selected_slot(f) != 0:
+                previous = None
+                continue
+            observed = kb.lineup(f)
+            if kb.matches(observed, team["signature"]):
                 return True
+            # Only accept a new vacancy at startup. The empty stand animates,
+            # so recheck its marker and the other five portraits on re-entry.
+            slot = kb.vacant_slot(f)
+            if (
+                slot is None
+                or slot >= len(members)
+                or (members[slot] and not allow_empty)
+                or not kb.matches(observed, team["signature"], vacant=slot)
+            ):
+                previous = None
+                continue
+            if previous == slot:
+                members[slot] = ""
+                team["signature"][3 + slot] = observed[3 + slot]
+                return True
+            previous = slot
 
     def save_team(self, preset, team, members):
         _, f = self.show_house(0)

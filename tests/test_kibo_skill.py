@@ -408,6 +408,85 @@ class AbyssSurveyTests(unittest.TestCase):
             progress={"风剪鹰": (12, 15, 20), "长尾啾": (0, 3, 20), "重岩蹄": (0, 3, 20)},
         )
 
+    def reserve_with_gap(self, slot):
+        f = np.full((1080, 1920, 3), 154, np.uint8)
+        for i, (x, y) in enumerate(kb.PET_CENTERS):
+            if i == slot:
+                f[y + 21 : y + 24, x + 10 : x + 25] = 230
+                f[y + 15 : y + 30, x + 16 : x + 19] = 230
+            else:
+                f[y - 26 : y + 26, x - 26 : x + 26 : 2] = 90
+        if slot != 0:
+            x, y = kb.PET_CENTERS[0]
+            f[y + 15 : y + 35, x + 51 : x + 57] = (236, 235, 191)
+        f[1003:1021, 564:584] = (0, 0, 190)
+        self.record.team["signature"] = kb.lineup(f)
+        self.record.team["signature"][3 + slot] ^= 0xFFFFFFFF
+        self.s.squad = Mock(return_value=f)
+        self.s.edit = Mock(return_value=True)
+        self.s.house = Mock(return_value=1)
+        self.s.dismiss_card = Mock(return_value=False)
+        self.task.loop.return_value = [f, f]
+        return f
+
+    def test_first_vacant_stand_opens_house_without_glow_or_repeated_clicks(self):
+        f = self.reserve_with_gap(0)
+        self.s.text = Mock(return_value=self.s.words.choose)
+        self.s.house = Mock(side_effect=[None, 1, 1, 1])
+        self.s.initialize(9, self.record)
+        self.assertEqual(self.record.team["members"], ["", "长尾啾", "重岩蹄"])
+        self.assertEqual(self.record.team["signature"], kb.lineup(f))
+        self.assertEqual(self.s.available(self.record), {"长尾啾", "重岩蹄"})
+        x, y = kb.PET_CENTERS[0]
+        self.task.click.assert_called_once_with(x / 1920, y / 1080, down_time=0.075)
+        self.task.send_key.assert_not_called()
+
+    def test_multiple_empty_stands_cannot_identify_the_selected_slot(self):
+        f = self.reserve_with_gap(0)
+        x, y = kb.PET_CENTERS[0]
+        u, v = kb.PET_CENTERS[1]
+        f[v - 32 : v + 32, u - 32 : u + 32] = f[y - 32 : y + 32, x - 32 : x + 32]
+        self.assertIsNone(kb.vacant_slot(f))
+        self.assertIsNone(kb.selected_slot(f))
+
+    def test_vacancy_needs_add_mark_and_two_consistent_frames(self):
+        f = self.reserve_with_gap(0)
+        x, y = kb.PET_CENTERS[0]
+        faded = f.copy()
+        faded[y + 15 : y + 30, x + 10 : x + 25] = 154
+        self.assertIsNone(kb.selected_slot(faded))
+        self.task.loop.return_value = [f, faded, f]
+        with self.assertRaisesRegex(TimeoutError, "unexpected squad members"):
+            self.s.initialize(9, self.record)
+        self.assertEqual(self.record.team["members"][0], "风剪鹰")
+        self.task.click.assert_not_called()
+
+    def test_vacancy_does_not_authorize_other_changes_or_late_substitutions(self):
+        for changed in (0, 4, None):
+            with self.subTest(changed=changed):
+                self.reserve_with_gap(2)
+                if changed is not None:
+                    self.record.team["signature"][changed] ^= 0xFFFFFFFF
+                with self.assertRaisesRegex(TimeoutError, "unexpected squad members"):
+                    self.s.check_editor(9, self.record.team, allow_empty=changed is not None)
+                self.assertEqual(self.record.team["members"][2], "重岩蹄")
+        self.task.click.assert_not_called()
+
+    def test_partial_group_fills_middle_gap_before_replacing_another_member(self):
+        self.reserve_with_gap(1)
+        s = self.s
+        s.scanned = 45
+        s.stock = {"水灵仔": (2, 10)}
+        self.record.progress["风剪鹰"] = (50, 50, 0)
+        s.read = Mock(return_value={"水灵仔": (25, 50, 30), "重岩蹄": (25, 50, 30)})
+        s.assign = Mock()
+        s.save_team = Mock()
+        s.restore_labels = Mock()
+        s.field = Mock()
+        self.assertCountEqual(s.select(self.record, 9, 50), ["重岩蹄", "水灵仔"])
+        s.assign.assert_called_once_with(1, "水灵仔", (2, 10))
+        s.save_team.assert_called_once_with(9, self.record.team, ["风剪鹰", "水灵仔", "重岩蹄"])
+
     def test_rotated_reserve_member_stays_available_after_last_house(self):
         s = self.s
         s.scanned = 44
