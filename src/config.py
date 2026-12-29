@@ -207,6 +207,7 @@ config: AppConfig = {
         ["src.tasks.onetime.shiny_treasure_task", "ShinyTreasureTask"],
         ["src.tasks.onetime.commission_daily_task", "CommissionDailyTask"],
         ["src.tasks.onetime.kibo_skill_task", "KiboSkillTask"],
+        ["src.tasks.onetime.gift_task", "GiftTask"],
         ["src.tasks.onetime.claim_daily_task", "ClaimDailyTask"],
         ["src.tasks.onetime.pami_post_task", "PamiPostTask"],
         ["src.tasks.onetime.super_queue_task", "SuperQueueTask"],
