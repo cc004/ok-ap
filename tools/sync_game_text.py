@@ -150,7 +150,7 @@ def game_names(cn: GameText, game: GameText):
         add_name(stages, source, game.text("dungeon_material", key))
     for source, name in stages.items():
         add_name(names, source, name)
-    # 台服的锁定版本尚无 game_events[10001]，三个区服均已有活动页标题。
+    # 旧版台服可能尚无 game_events[10001]，三个区服均已有活动页标题。
     pair("ui_top_bar", 2, "backTxt", expected="活动")
     pair("ui_top_bar", 121, "backTxt", expected="祖灵战歌")
 
@@ -186,7 +186,7 @@ def ocr_examples(game: GameText, stages, maps):
     guide = chiyo["guideTaskId"]
     prompt = word("gameevents_cul_task_unlock_tips")
     if game.server == "tw" and guide not in game.index("task"):
-        # 台服旧版尚无序章任务，保留解锁提示原文，用活动标题核对「狩獵盛典」。
+        # 旧版台服可能尚无序章任务，保留解锁提示原文，用活动标题核对「狩獵盛典」。
         opening = title
     else:
         opening = text("task", guide)
@@ -257,7 +257,23 @@ def ocr_examples(game: GameText, stages, maps):
             "praise_compass": [text("common_item", 1830001)],
             "fertility_compass": [text("common_item", 1830002)],
         },
+        "home_sales": {
+            "title": [word("PageHomeCenterPet_pageHomeCenterNew_1004")],
+            "confirm_sale": [word("notice_exchange_sell_immediately")],
+            "confirm_materials": [word("notice_exchange_sell_base_material")],
+            "confirm_button": [word("common_window_1")],
+        },
         "home_production": {
+            "batch_duration": [
+                word("ui_timeUtil_06").format(1, 7),
+                word("ui_timeUtil_07").format(16, 40),
+                word("ui_timeUtil_11").format(2),
+            ],
+            "queue_duration": [
+                word("ui_common_time_02").format("01", "21"),
+                word("ui_common_time_03").format("12", "16"),
+                word("ui_common_time_04").format("09"),
+            ],
             "start_hatching": [text("home_building_group", 3023, "startButtonWord")],
             "hatch_card_prompt": [
                 hatch_prompt.format("", text("common_item", key))
@@ -294,7 +310,10 @@ def ocr_examples(game: GameText, stages, maps):
             "click_continue": [{"cn": "点击继续", "jp": "タップして続行", "tw": "點擊繼續"}[game.server]],
             "click_end": [{"cn": "点击结束", "jp": "タップして終了", "tw": "點擊結束"}[game.server]],
         },
-        "login": {"resource_update": [word("client_not_latest"), text("errorCode", 1909)]},
+        "login": {
+            "cpu_warning": [word("processor_compatibility_main_text")],
+            "resource_update": [word("client_not_latest"), text("errorCode", 1909)],
+        },
         "map_names": {k: [v] for k, v in maps.items()},
         "map_ui": {
             "mount": [hints[16]],
@@ -320,6 +339,7 @@ def ocr_examples(game: GameText, stages, maps):
                 key: [word("ui_interactiveManager_07").format(maps[f"waypoint_{i}"])]
                 for i, key in enumerate(signs, 70103)
             },
+            **{f"world_level_{level}": [text("world_difficulty", level, "modifierName")] for level in range(1, 8)},
         },
         "navigation": {"panel_exit": [word("ui_shortcut_text_back"), word("ui_shortcut_text_close")]},
         "resource_gathering": {
@@ -368,13 +388,9 @@ def check_ocr(examples, locale, *, exclusions=None, write_maps=False):
         (LANG / "map_names.json").write_text("{\n" + ",\n".join(lines) + "\n}\n", encoding="utf-8", newline="\n")
 
 
-def sync_text(cn: GameText, game: GameText, *, write: bool):
-    locale = LOCALES[game.server]
-    fixture = fixture_path(game.server)
-    names, stages, maps = game_names(cn, game)
-    examples = ocr_examples(game, stages, maps)
-    # 放弃当前修行、更换用尽的卡片和检查资源完整性时都不能自动确认。
-    exclusions = {
+def ocr_exclusions(game: GameText) -> dict[str, dict[str, list[str]]]:
+    """放弃当前修行、更换用尽的卡片和检查资源完整性时都不能自动确认。"""
+    return {
         "chiyo": {
             # 花会缘结之约与源千代共用活动类型和未选中图标。
             "event": [game.text("game_events", 60001)],
@@ -390,6 +406,14 @@ def sync_text(cn: GameText, game: GameText, *, write: bool):
         "login": {"resource_update": [game.word("notice_res_check_content")]},
         "navigation": {"panel_exit": [game.word("common_window_1"), game.word("ui_challenge_retry_defeat_btn")]},
     }
+
+
+def sync_text(cn: GameText, game: GameText, *, write: bool):
+    locale = LOCALES[game.server]
+    fixture = fixture_path(game.server)
+    names, stages, maps = game_names(cn, game)
+    examples = ocr_examples(game, stages, maps)
+    exclusions = ocr_exclusions(game)
     snapshot = {"cn": cn.version, game.server: game.version, "examples": examples, "exclusions": exclusions}
     check_ocr(examples, locale, exclusions=exclusions, write_maps=write)
     if write:

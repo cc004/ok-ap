@@ -217,6 +217,12 @@ class HomeOrderModule(_LangModuleBaseT):
 class HomeProductionModule(_LangModuleBaseT):
     """home_production — OCR 语言节点（值取自 zh_CN）"""
 
+    batch_duration: re.Pattern[str]
+    """(?=[0-9])(?:([0-9]+)小时)?(?:([0-9]{1,2})分钟)?(?:([0-9]{1,2})秒)?"""
+
+    queue_duration: re.Pattern[str]
+    """(?=[0-9])(?:([0-9]{1,3})时)?(?:([0-9]{1,2})分)?(?:([0-9]{1,2})秒)?"""
+
     start_hatching: re.Pattern[str]
     """^开始孵化$"""
 
@@ -231,6 +237,22 @@ class HomeProductionModule(_LangModuleBaseT):
 
     prefer_high_quality: re.Pattern[str]
     """(?:优先高品质食材|优先高星(?:级)?食材)"""
+
+
+class HomeSalesModule(_LangModuleBaseT):
+    """home_sales — OCR 语言节点（值取自 zh_CN）"""
+
+    title: str
+    """货品出售"""
+
+    confirm_sale: re.Pattern[str]
+    """^是否确认出售选中的货品[？?]?$"""
+
+    confirm_materials: re.Pattern[str]
+    """^确定售卖基础素材么"""
+
+    confirm_button: re.Pattern[str]
+    """^确[认定]$"""
 
 
 class KiboHutModule(_LangModuleBaseT):
@@ -343,6 +365,9 @@ class KiboSurveyModule(_LangModuleBaseT):
 
 class LoginModule(_LangModuleBaseT):
     """login — OCR 语言节点（值取自 zh_CN）"""
+
+    cpu_warning: re.Pattern[str]
+    """(?i)Intel.*(?:13.*14|0x12B)"""
 
     resource_update: re.Pattern[str]
     """需要更新.*游戏资源|游戏资源.*需要更新|检测到更新内容[，,]?游戏即将重启|检测到游戏更新[，,]?(?:需要|请)重启游戏完成更新"""
@@ -547,6 +572,27 @@ class MapUiModule(_LangModuleBaseT):
     square: re.Pattern[str]
     """前往中央广场"""
 
+    world_level_1: str
+    """初之星溯"""
+
+    world_level_2: str
+    """启之星泉"""
+
+    world_level_3: str
+    """跃之星涌"""
+
+    world_level_4: str
+    """莹之星洄"""
+
+    world_level_5: str
+    """灵之星流"""
+
+    world_level_6: str
+    """幽之星洋"""
+
+    world_level_7: str
+    """恒之星渊"""
+
 
 class NavigationModule(_LangModuleBaseT):
     """navigation — OCR 语言节点（值取自 zh_CN）"""
@@ -585,6 +631,7 @@ class _LangAccessorTyped:
     example: ExampleModule
     home_order: HomeOrderModule
     home_production: HomeProductionModule
+    home_sales: HomeSalesModule
     kibo_hut: KiboHutModule
     kibo_pair: KiboPairModule
     kibo_survey: KiboSurveyModule

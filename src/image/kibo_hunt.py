@@ -20,6 +20,70 @@ def hunt_view(frame):
     return cv2.resize(frame[:, :, :3], (960, 540), interpolation=cv2.INTER_AREA)
 
 
+def capture_notice_visible(frame) -> bool:
+    """左侧获得条的名称白底、深色字、下方天赋与提示。只提示查看，不判定品质或数量。"""
+    h, w = frame.shape[:2]
+    roi = frame[round(h * 250 / 540) : round(h * 365 / 540), : round(w * 220 / 960), :3]
+    if not roi.size:
+        return False
+    gray = cv2.resize(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY), (220, 115), interpolation=cv2.INTER_AREA)
+    header = gray[25:52, :205]
+    name = gray[32:46, 111:192]
+    talents = gray[60:94, :170]
+    return bool(
+        np.mean(header > 180) > 0.68
+        and np.mean(name < 128) > 0.04
+        and np.mean(talents < 128) > 0.5
+        and np.mean(talents[:18] > 185) > 0.035
+        and np.mean(gray[97:111, 20:117] > 185) > 0.015
+    )
+
+
+class AimPatch:
+    """Track only the image detail selected by the model, independent of its meaning."""
+
+    def __init__(self, frame, x, y):
+        image = hunt_view(frame)
+        left, top = max(x - 13, 0), max(y - 13, 0)
+        patch = image[top : y + 14, left : x + 14]
+        self.anchor = x - left, y - top
+        self.origin = x, y
+        # Prefer chroma for colourful details whose luminance changes with the
+        # background. Retain full luminance for grey or low-saturation targets.
+        ycc = cv2.cvtColor(patch, cv2.COLOR_BGR2YCrCb)
+        self.colour = ycc[:, :, 1:].std(axis=(0, 1)).max() >= 10
+        self.patch = self._features(patch)
+
+    def _features(self, image):
+        if not self.colour:
+            return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        features = cv2.cvtColor(image, cv2.COLOR_BGR2YCrCb)
+        features[:, :, 0] //= 4
+        return features
+
+    def locate(self, frame, *, panning=True):
+        if self.patch.std(axis=(0, 1)).max() < 5:
+            return None
+        x, y = self.origin
+        # Before input allow local motion only. A pan can cross the reticle
+        # horizontally and vertically, including a large pitch change on mounts.
+        if panning:
+            half_w, half_h = abs(x - 480) + 128, abs(y - 270) + 180
+            x, y = 480, 270
+        else:
+            half_w = half_h = 96
+        left, top = max(0, x - half_w), max(0, y - half_h)
+        search = self._features(hunt_view(frame)[top : y + half_h + 1, left : x + half_w + 1])
+        scores = cv2.matchTemplate(search, self.patch, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (u, v) = cv2.minMaxLoc(scores)
+        if score < 0.6:
+            return None
+        scores[max(0, v - 14) : v + 15, max(0, u - 14) : u + 15] = -1
+        if scores.max() > score - 0.05:
+            return None
+        return left + u + self.anchor[0], top + v + self.anchor[1]
+
+
 def _in_range(image: np.ndarray, lower: tuple[int, int, int], upper: tuple[int, int, int]) -> np.ndarray:
     return cv2.inRange(image, np.array(lower, dtype=np.uint8), np.array(upper, dtype=np.uint8))
 

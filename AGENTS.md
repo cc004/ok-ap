@@ -7,11 +7,11 @@
 - Python：依赖通过 [uv](https://docs.astral.sh/uv/) 管理，`uv sync` 创建仓库本地 `.venv`，
   用 `uv run python ...` 执行。`pyproject.toml` + `uv.lock` 为唯一来源，
   `requirements.txt` 为发布流水线的派生产物（`uv run --locked python scripts/release/gen_release_requirements.py`），**勿手改**。
-- **锁定的框架版本是 `ok-script==3.0.27`**
+- **锁定的框架版本是 `ok-script==3.0.36`**
   （`pyproject.toml` / `uv.lock` / `requirements.txt` / `.venv` 四处一致）。
   Windows x64 的 CPython 3.12 wheel 含 Python 源码和 `ok/_bin/` 下的原生扩展。
   可直接查阅 `.venv/Lib/site-packages/ok/`，也可下载后解压离线查阅
-  （`uv run --locked --with pip python -m pip download ok-script==3.0.27 --no-deps`）。
+  （`uv run --locked --with pip python -m pip download ok-script==3.0.36 --no-deps`）。
 - 测试：`run_tests.ps1`（经 `uv run`）或
   `uv run python -m unittest discover -s tests`。
   ⚠️ **不要用 `python -m ok.test.RunTests`**：它在跑完测试后会在
@@ -55,16 +55,21 @@
   `logs/`、`screenshots/`、`ok_tasks/` 和 `ok_import/`。
   可再生成的图标缓存使用 `cache/icons/`。项目用户数据排除在 Git 和发布包之外。
 
-## 手动截图
+## 窗口取帧与手动截图
 
-- 普通 Windows 游戏仅支持 `WGC` 和 `BitBlt_RenderFull`。所有截图和识别均不得为了取帧激活、置前或恢复本机窗口。子会话保留远端窗口置前和焦点检查。键鼠操作按各自的输入要求处理焦点。
+- 普通 Windows 游戏仅支持 `WGC` 和 `BitBlt_RenderFull`。
+  手动截图、后台识别和启动探测发现游戏窗口最小化时，先还原再取新帧。
+  本机用 `SW_SHOWNOACTIVATE` 还原，不激活、不强制置前。
+  子会话在远端还原并保留焦点检查。
+  云游戏直接读取 WebRTC 视频流，允许浏览器保持最小化。
+  键鼠操作按各自的输入要求处理焦点。
 - 角色管理、路线管理的手动取帧、模板标注、连接面板、
   诊断截图、手动 OCR 截图和截图测试任务统一调用
   `src/core/game_window.py` 的 `capture_manual_frame(device_manager)`。
-  取帧前后核对捕获后端和窗口身份。窗口最小化、目标变化或取帧失败时取消截图并提示用户，禁止保存或绑定旧帧。普通窗口切换焦点不影响截图。
+  取帧前后核对捕获后端和窗口身份。还原失败、取帧期间再次最小化、目标变化或取帧失败时取消截图并提示用户，禁止保存或绑定旧帧。普通窗口切换焦点不影响截图。
 - 后台识别、任务异常留图和已保存图片的查看继续使用各自的画面，这些操作不应抢占前台焦点。
 - 本机和子会话默认使用 Python WGC，保留帧的 `SystemRelativeTime`。
-  3.0.27 原生 WGC 不提供该时间戳。升级时同时复核整帧、区域读取、GPU 识别和会话重建。
+  3.0.36 原生 WGC 不提供该时间戳。升级时同时复核整帧、区域读取、GPU 识别和会话重建。
 
 ## 内置模板制作流程
 

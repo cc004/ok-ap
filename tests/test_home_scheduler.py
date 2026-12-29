@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from collections import Counter
 from dataclasses import replace
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -11,6 +12,7 @@ from src.data.home_orders import BACKPACK_ITEMS, FOOD_PRIORITIES, ITEM_RECIPES, 
 from src.data.home_tabs import Order, equip_tab_items
 from src.home import planner, scheduler
 from src.home.forge import ForgeRecipeLockedError, ForgeTargetingOccupiedError
+from src.home.orders.board import BoardScan
 from src.home.production import InsufficientMaterials, RecipeNotFoundError, StartedBatch
 from src.home.reading import HomeReadError
 from src.home.scheduler import (
@@ -22,8 +24,11 @@ from src.home.scheduler import (
     run_once,
 )
 from src.home.terminal import CONSUMERS, HomeTerminal, RevisionChanged, VirtualRecipe, available_stock
-from src.tasks.onetime.home_inventory_task import read_rules, run_production, save_rule, update_inventory
-from src.tasks.onetime.home_order_task import HomeOrderTask
+from src.tasks.daily.daily_task_runner import DailyTaskRunner
+from src.tasks.daily.home_config import HomeSettings
+from src.tasks.home_production import ProductionJob, run_production
+from src.tasks.onetime.home_daily_task import HomeDailyTask
+from src.tasks.onetime.home_inventory_task import read_rules, save_rule, update_inventory
 
 
 def snapshot(stock, *orders, kiln=False):
@@ -292,6 +297,8 @@ class PlanTests(unittest.TestCase):
 
 class SchedulingTests(unittest.TestCase):
     def setUp(self):
+        # 本组验证调度和账本状态。固定求解器每次检查的耗时，避免机器负载耗尽 150 ms 预算。
+        self.enterContext(patch("src.home.optimization.limits.perf_counter_ns", count(step=100).__next__))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "terminal.json"
@@ -303,6 +310,7 @@ class SchedulingTests(unittest.TestCase):
         self.enterContext(patch.dict(CONSUMERS, test=self.consume))
         self.t = HomeTerminal("")
         self.task = Mock(current_account_id="", tr=str)
+        self.task.find_feature.return_value = []
         self.task.loop.side_effect = lambda *a, **kw: iter(range(25))
         self.claim = self.enterContext(patch("src.home.scheduler.claim_home"))
         self.scan = self.enterContext(patch("src.home.scheduler.HomeInventory")).return_value.scan_tabs
@@ -317,6 +325,7 @@ class SchedulingTests(unittest.TestCase):
         self.forge.read_queue.return_value = (object(), 4, [])
         self.enterContext(patch("src.home.building_session.ProductionPanel", return_value=self.panel))
         self.enterContext(patch("src.home.building_session.ForgePanel", return_value=self.forge))
+        self.head_seconds = self.enterContext(patch("src.home.building_session.queue_head_seconds", return_value=None))
         self.scanned = set()
 
     def load(self, counts):
@@ -334,6 +343,81 @@ class SchedulingTests(unittest.TestCase):
         self.panel.start_batch.side_effect = lambda recipe, runs, **kw: StartedBatch(runs, kw["inputs"])
         self.enterContext(patch("src.home.scheduler.time.time", return_value=100))
         return building
+
+    def test_daily_starts_a_real_batch_then_settles_it_after_the_next_member(self):
+        self.setup_wood()
+        self.task.config = {"家园每日": True, "孵化奇波": True}
+        self.task.iter_multi_account_context = None
+        self.scan.return_value = {300000: 0, 350000: 1}
+        submit = Mock(return_value=ProductionJob(self.t, self.scanned))
+        now = 100
+
+        def hatch():
+            nonlocal now
+            self.assertEqual([b["eta_at"] for b in self.t.read()["batches"]], [103])
+            self.claim.assert_not_called()
+            now += 4
+
+        runner = DailyTaskRunner(self.task, [("家园每日", submit), ("孵化奇波", hatch)])
+        with patch("src.home.scheduler.time.time", side_effect=lambda: now):
+            runner.run()
+        submit.assert_called_once()
+        self.panel.start_batch.assert_called_once()
+        self.claim.assert_called_once()
+        self.task.sleep.assert_not_called()
+        self.assertEqual(runner.final_summary["status"], "完成")
+        self.assertFalse(self.t.read()["requests"])
+        self.assertFalse(self.t.read()["batches"])
+        self.assertEqual(available_stock(self.t.read())[350000], 1)
+
+    def test_daily_orders_and_two_max_foods_dispatch_batches_when_scheduling_times_out(self):
+        # 看板需要 230 个空铁锭。已有 16 个，另有 1 个在制，两种料理都有足量现货原料。
+        self.t.add_request(
+            VirtualRecipe(((1200005, 23), (350000, 280), (1200021, 23), (313002, 127)), "home.submit_orders"),
+            1,
+            owner="home.orders",
+        )
+        stock = dict.fromkeys(BACKPACK_ITEMS, 0)
+        stock.update({350001: 115, 350000: 280, 353005: 16, 351001: 10, 301001: 315, 313002: 17, 302002: 330})
+        stock.update({303007: 642, 350006: 214, 1400501: 1284, 1400401: 2568, 1400301: 1284, 400601: 1284})
+        stock.update({1400601: 3472, 1400101: 5208, 1400201: 3472, 308000: 868})
+        self.load(stock)
+        settings = HomeSettings.read({"家园订单": True, "制作": True, "出售": True})
+        HomeDailyTask._crafts(self.task, settings, self.t, self.scanned, 1)
+        self.assertEqual([r["quantity"] for r in self.t.read()["requests"]], [1, 642, 868])
+        self.t.confirm_start(
+            self.t.read()["revision"],
+            353005,
+            TERMINAL_RECIPES[353005],
+            HomeBuilding.SMELTERY,
+            1,
+            {303007: 3, 350006: 1},
+            124,
+        )
+
+        def queue(_):
+            building = self.nav.open.call_args.args[0]
+            return object(), 4 - sum(b["building"] == building for b in self.t.read()["batches"])
+
+        self.panel.read_queue.side_effect = queue
+        self.panel.start_batch.side_effect = lambda recipe, runs, **kw: StartedBatch(runs, kw["inputs"])
+        with (
+            patch("src.home.scheduler.time.time", return_value=100),
+            patch("src.home.scheduler.Workshop.select_materials"),
+            patch.object(planner, "_schedule", side_effect=planner._BudgetExpired),
+        ):
+            self.assertEqual(self.once()[0], "waiting")
+        result = self.t.read()
+        batches = [(b["item"], b["remaining"]) for b in result["batches"]]
+        self.assertEqual([n for k, n in batches if k == 353005], [1, 213])
+        self.assertIn((351001, 105), batches)
+        self.assertIn((313002, 110), batches)
+        self.assertEqual(sum(n for k, n in batches if k in (1200005, 1200021)), 3)
+        self.assertEqual([n for k, n in batches if k == settings.crafts[0][0]], [50] * 4)
+        self.assertEqual(result["stock"][303007]["consumed"], 642)
+        self.assertEqual([b["eta_at"] for b in result["batches"] if b["item"] == 353005], [124, 124 + 213 * 24])
+        self.scan.assert_not_called()
+        self.claim.assert_not_called()
 
     def test_state_order_and_flattened_probe(self):
         building = self.setup_wood()
@@ -381,6 +465,26 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(min(session._wake_times([])), 160)
         self.assertEqual(min(session._wake_times([110])), 110)
 
+    def test_timed_out_schedule_still_wakes_for_an_earlier_dependency(self):
+        self.t.add_request(1200001, 1)
+        self.load({300000: 30, 350000: 0, 350001: 0, 1200001: 0, 300001: 15})
+        for item, material, eta in ((350000, 300000, 150), (350001, 300001, 900)):
+            self.t.confirm_start(
+                self.t.read()["revision"],
+                item,
+                TERMINAL_RECIPES[item],
+                HomeBuilding.WORKSHOP,
+                5,
+                {material: 15},
+                eta,
+            )
+        with (
+            patch("src.home.scheduler.time.time", return_value=100),
+            patch.object(planner, "_schedule", side_effect=planner._BudgetExpired),
+        ):
+            self.assertEqual(self.once(), ("waiting", 150))
+        self.panel.start_batch.assert_not_called()
+
     def test_mixed_queue_keeps_own_release_and_external_probe(self):
         building = self.setup_wood(5)
         session = scheduler.ProductionSession(
@@ -410,6 +514,65 @@ class SchedulingTests(unittest.TestCase):
         self.panel.read_queue.return_value = (None, 0)
         self.assertEqual(self.once(), ("waiting", 130))
         self.panel.start_batch.assert_not_called()
+        self.head_seconds.assert_not_called()
+
+    def test_external_queue_only_changes_revisit_time(self):
+        building = self.setup_wood()
+        before = self.path.read_bytes()
+        frame = object()
+        self.panel.read_queue.return_value = (frame, 0)
+        self.head_seconds.return_value = 1500
+        self.assertEqual(self.once(), ("waiting", 1600))
+        self.head_seconds.assert_called_once_with(self.task, frame, building)
+        self.assertFalse(scheduler._manual_memory[self.t].stall_count)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.claim.assert_not_called()
+        self.scan.assert_not_called()
+
+    def test_queue_head_replaces_only_backoff_and_preserves_existing_batch(self):
+        building = self.setup_wood(3)
+        self.t.confirm_start(self.t.read()["revision"], 350000, TERMINAL_RECIPES[350000], building, 1, {300000: 3}, 900)
+        before = self.path.read_bytes()
+        self.panel.read_queue.return_value = (object(), 0)
+        for seconds, wake in ((None, 220), (360, 460), (1200, 900), (None, 220)):
+            with self.subTest(seconds=seconds):
+                self.head_seconds.return_value = seconds
+                self.assertEqual(self.once(), ("waiting", wake))
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_full_instances_use_earliest_readable_head(self):
+        self.setup_wood(3, 3)
+        self.panel.read_queue.return_value = (object(), 0)
+        self.head_seconds.side_effect = [450, None, 380]
+        self.assertEqual(self.once(), ("waiting", 480))
+        self.assertFalse(scheduler._manual_memory[self.t].stall_count)
+
+    def test_queue_head_does_not_delay_new_batch(self):
+        self.setup_wood()
+        self.panel.read_queue.return_value = (object(), 3)
+        self.head_seconds.return_value = 420
+        self.assertEqual(self.once(), ("waiting", 103))
+        self.assertEqual(self.t.read()["batches"][0]["eta_at"], 103)
+
+    def test_dispatch_recheck_uses_new_full_queue_frame(self):
+        building = self.setup_wood()
+        full = object()
+        self.panel.read_queue.side_effect = [(object(), 4), (full, 0)]
+        self.head_seconds.return_value = 420
+        self.assertEqual(self.once(), ("waiting", 520))
+        self.head_seconds.assert_called_once_with(self.task, full, building)
+        self.panel.start_batch.assert_not_called()
+
+    def test_external_forge_queue_uses_head_instead_of_backoff(self):
+        self.t.add_request(50045, 1)
+        self.load(dict.fromkeys(required_items(self.t.read()), 1000))
+        frame = object()
+        self.forge.read_queue.return_value = (frame, 0, 0)
+        self.head_seconds.return_value = 420
+        with patch("src.home.scheduler.time.time", return_value=100):
+            self.assertEqual(self.once(), ("waiting", 520))
+        self.head_seconds.assert_called_once_with(self.task, frame, HomeBuilding.FORGE)
+        self.forge.start_batch.assert_not_called()
 
     def test_manual_wait_rechecks_unsettled_batch_after_cooldown(self):
         now = [100]
@@ -423,8 +586,8 @@ class SchedulingTests(unittest.TestCase):
 
         with (
             patch.object(self.t, "read", return_value={"batches": [batch]}),
-            patch("src.tasks.onetime.home_inventory_task.time.time", side_effect=lambda: now[0]),
-            patch("src.tasks.onetime.home_inventory_task.run_once", side_effect=advance),
+            patch("src.tasks.home_production.time.time", side_effect=lambda: now[0]),
+            patch("src.tasks.home_production.run_once", side_effect=advance),
         ):
             self.assertTrue(run_production(self.task, self.t, set()))
         self.assertEqual(calls, [100, 102, 117])
@@ -441,6 +604,37 @@ class SchedulingTests(unittest.TestCase):
         self.load({300000: 6})
         self.assertEqual(self.once(), ("waiting", 3103))
         self.assertEqual([b["eta_at"] for b in self.t.read()["batches"]][-2:], [3103, 3103])
+
+    def test_preview_triggers_one_early_scan_without_expiring_partial_batch(self):
+        self.setup_wood(10)
+        self.panel.start_batch.side_effect = lambda recipe, runs, **kw: StartedBatch(runs, kw["inputs"], 20)
+        self.assertEqual(self.once(), ("waiting", 120))
+        self.assertEqual(self.t.read()["batches"][0]["eta_at"], 130)
+        self.scan.return_value = {300000: 0, 350000: 9}
+        with patch("src.home.scheduler.time.time", return_value=120):
+            self.assertEqual(self.once(), ("waiting", 130))
+            self.assertEqual(self.once(), ("waiting", 130))
+        self.assertEqual(self.t.read()["batches"][0]["remaining"], 1)
+        self.claim.assert_called_once()
+        self.panel.start_batch.assert_called_once()
+        self.scan.return_value = {300000: 0, 350000: 10}
+        with patch("src.home.scheduler.time.time", return_value=130):
+            self.assertEqual(self.once(), ("done", None))
+        self.assertFalse(self.t.read()["requests"])
+        self.panel.start_batch.assert_called_once()
+
+    def test_preview_times_accumulate_per_building_and_disappear_after_collection(self):
+        self.setup_wood(2000, 2)
+        self.panel.start_batch.side_effect = lambda recipe, runs, **kw: StartedBatch(runs, kw["inputs"], 1000)
+        self.assertEqual(self.once(), ("waiting", 1100))
+        memory = scheduler._manual_memory[self.t]
+        self.assertCountEqual(memory.early_checks.values(), [1100, 1100, 2100, 2100])
+        self.assertCountEqual([b["eta_at"] for b in self.t.read()["batches"]], [1600, 1600, 3100, 3100])
+        self.scan.return_value = {300000: 0, 350000: 2000}
+        with patch("src.home.scheduler.time.time", return_value=1100):
+            self.assertEqual(self.once(), ("done", None))
+        self.assertFalse(memory.early_checks)
+        self.claim.assert_called_once()
 
     def test_full_during_dispatch_replans_remaining_work(self):
         self.setup_wood(2, 2)
@@ -492,6 +686,27 @@ class SchedulingTests(unittest.TestCase):
         self.scan.assert_called_once()
         self.panel.start_batch.assert_not_called()
 
+    def test_completed_slots_in_full_production_queue_are_collected_before_backoff(self):
+        self.setup_wood()
+        full, partial = object(), object()
+        self.panel.read_queue.side_effect = [(full, 0), (partial, 2), (object(), 2)]
+        self.task.find_feature.return_value = [SimpleNamespace(y=y, height=36) for y in (550, 650)]
+        self.scan.return_value = {300000: 3, 350000: 0}
+        self.assertEqual(self.once(), ("waiting", 103))
+        self.assertIs(self.task.find_feature.call_args.kwargs["frame"], full)
+        self.head_seconds.assert_called_once_with(self.task, partial, HomeBuilding.WORKBENCH)
+        self.claim.assert_called_once()
+        self.panel.start_batch.assert_called_once()
+
+    def test_persistent_basket_gets_one_collection_then_backoff(self):
+        self.setup_wood()
+        self.panel.read_queue.return_value = (object(), 0)
+        self.task.find_feature.return_value = [SimpleNamespace(y=550, height=36)]
+        self.scan.return_value = {300000: 3, 350000: 0}
+        self.assertEqual(self.once(), ("waiting", 220))
+        self.claim.assert_called_once()
+        self.panel.start_batch.assert_not_called()
+
     def test_backoff_caps_and_resets_after_available_probe(self):
         self.setup_wood()
         self.panel.read_queue.return_value = (None, 0)
@@ -512,14 +727,15 @@ class SchedulingTests(unittest.TestCase):
         self.panel.start_batch.assert_called_once()
 
     def test_unfunded_wake_falls_back_or_blocks(self):
-        building = self.setup_wood()
-        later = planner.Step(350000, TERMINAL_RECIPES[350000], 1, ((300000, 3),), 1, building, 0, 6, 9)
+        building = self.setup_wood(5)
+        later = planner.Step(350000, TERMINAL_RECIPES[350000], 5, ((300000, 3),), 1, building, 0, 6, 21)
         with patch.object(scheduler, "plan", return_value=planner.Plan((later,), Counter(), "optimal", 106)):
             self.load({300000: 0})
             self.assertEqual(self.once()[0], "blocked")
-            self.load({300000: 3})
-            self.assertEqual(self.once(), ("waiting", 103))
+            self.load({300000: 15})
+            self.assertEqual(self.once(), ("waiting", 115))
         self.panel.start_batch.assert_called_once()
+        self.assertEqual(self.panel.start_batch.call_args.args[1], 5)
 
     def test_wait_ignores_speculative_start_before_ledger_eta(self):
         building = self.setup_wood(2)
@@ -900,17 +1116,28 @@ class SchedulingTests(unittest.TestCase):
         self.assertFalse(self.t.read()["batches"])
 
     def test_ready_order_waits_for_production_and_confirmed_duplicate_cards_resume(self):
-        self.task.config = {"自动开始制作并提交": False, "提交普通订单": True}
-        stock = {**dict.fromkeys(BACKPACK_ITEMS, 0), 350000: 9}
-        self.scan.side_effect = [stock, {**stock, 350000: 8}]
+        from src.tasks.daily.home_config import HomeSettings
+
+        settings = HomeSettings.read({"家园订单": True, "提交普通订单": True})
+        stock = {**dict.fromkeys(BACKPACK_ITEMS, 0), 350000: 8}
+        self.scan.return_value = stock
         card = Order(350000, 4)
-        with patch("src.tasks.onetime.home_order_task.OrderBoard") as board:
-            board.return_value.scan.side_effect = [SimpleNamespace(submitted=1), SimpleNamespace(orders=[card, card])]
-            self.assertTrue(HomeOrderTask.run(self.task))
-            self.assertTrue(HomeOrderTask.run(self.task))
-            self.assertEqual(board.return_value.scan.call_count, 2)
-        self.assertEqual(self.claim.call_count, 2)
+        with patch("src.tasks.onetime.home_daily_task.OrderBoard") as board:
+            board.return_value.scan.side_effect = [
+                SimpleNamespace(submitted=1),
+                BoardScan([Order(350000, 8)], 0),
+                SimpleNamespace(submitted=0),
+                BoardScan([card, card], 0),
+            ]
+            HomeDailyTask._orders(self.task, settings, self.t, set(), set(), 1)
+            (old,) = self.t.read()["requests"]
+            HomeDailyTask._orders(self.task, settings, self.t, set(), set(), 1)
+            self.assertEqual(board.return_value.scan.call_count, 4)
+        self.claim.assert_not_called()
+        self.assertEqual(self.scan.call_count, 2)
         (request,) = self.t.read()["requests"]
+        self.assertNotEqual(request["id"], old["id"])
+        self.assertEqual(request["owner"], "home.orders")
         self.assertEqual(request["recipe"]["ingredients"], ((350000, 4), (350000, 4)))
         self.scanned.update(stock)
 
@@ -928,6 +1155,55 @@ class SchedulingTests(unittest.TestCase):
             self.assertEqual([c.kwargs["planned"] for c in send.call_args_list], [[card, card], [card]])
         self.assertFalse(self.t.read()["requests"])
         self.assertEqual(available_stock(self.t.read())[350000], 0)
+
+    def test_empty_board_cancels_only_the_old_board_request_and_keeps_batches(self):
+        from src.tasks.daily.home_config import HomeSettings
+
+        settings = HomeSettings.read({"家园订单": True})
+        self.t.add_request(VirtualRecipe(((350000, 4),), "home.submit_orders"), 1, owner="home.orders")
+        keep = self.t.add_request(350000, 1, owner="rule/350000")
+        recipe = TERMINAL_RECIPES[350000]
+        batch = self.t.confirm_start(keep, 350000, recipe, recipe.buildings[0], 1, {}, 100)
+        self.scan.return_value = dict.fromkeys(BACKPACK_ITEMS, 0)
+        with patch("src.tasks.onetime.home_daily_task.OrderBoard") as board:
+            board.return_value.scan.return_value = BoardScan([], 0)
+            HomeDailyTask._orders(self.task, settings, self.t, set(), set(), 1)
+        self.assertEqual([r["id"] for r in self.t.read()["requests"]], [keep])
+        self.assertEqual([b["id"] for b in self.t.read()["batches"]], [batch])
+
+    def test_partial_board_plans_known_cards_but_never_replaces_existing_orders(self):
+        settings = HomeSettings.read({"家园订单": True})
+        self.scan.return_value = {**dict.fromkeys(BACKPACK_ITEMS, 0), 350000: 8}
+        with patch("src.tasks.onetime.home_daily_task.OrderBoard") as board:
+            board.return_value.scan.return_value = BoardScan([Order(350000, 4)], 0, skipped=1)
+            HomeDailyTask._orders(self.task, settings, self.t, set(), set(), 1)
+            (old,) = self.t.read()["requests"]
+            self.assertEqual(old["recipe"]["ingredients"], ((350000, 4),))
+            for orders in ([], [Order(350000, 8)]):
+                board.return_value.scan.return_value = BoardScan(orders, 0, skipped=1)
+                HomeDailyTask._orders(self.task, settings, self.t, set(), set(), 1)
+                self.assertEqual(self.t.read()["requests"], [old])
+
+    def test_unreadable_board_and_revision_conflict_preserve_the_previous_request(self):
+        from src.tasks.daily.home_config import HomeSettings
+
+        settings = HomeSettings.read({"家园订单": True})
+        old = self.t.add_request(VirtualRecipe(((350000, 4),), "home.submit_orders"), 1, owner="home.orders")
+        self.scan.return_value = dict.fromkeys(BACKPACK_ITEMS, 0)
+
+        def edit():
+            self.t.add_request(350000, 1)
+            return BoardScan([], 0)
+
+        with patch("src.tasks.onetime.home_daily_task.OrderBoard") as board:
+            board.return_value.scan.side_effect = HomeReadError("unreadable")
+            with self.assertRaises(HomeReadError):
+                HomeDailyTask._orders(self.task, settings, self.t, set(), set(), 1)
+            board.return_value.scan.side_effect = edit
+            with self.assertRaises(RevisionChanged):
+                HomeDailyTask._orders(self.task, settings, self.t, set(), set(), 1)
+        self.assertEqual(self.t.read()["requests"][0]["id"], old)
+        self.assertEqual(len(self.t.read()["requests"]), 2)
 
     def test_conflict_after_start_or_consumer_input_is_never_replayed(self):
         self.load({300000: 9, 350000: 4})
@@ -1139,3 +1415,263 @@ class SchedulingTests(unittest.TestCase):
         state = self.t.read()
         self.assertEqual([(r["item"], r["remaining"]) for r in state["requests"]], [(50045, 1)])
         self.assertEqual(available_stock(state)[50045], 4)
+
+    def test_wait_attributes_unknown_plan_to_planning_not_building(self):
+        self.setup_wood()
+        unknown = planner.Plan((), Counter(), "unknown", None, 2)
+        with (
+            patch.object(scheduler, "production_plan", return_value=unknown),
+            patch.object(scheduler, "plan", return_value=unknown),
+        ):
+            status, detail = self.once()
+        self.assertEqual(status, "blocked")
+        assert detail is not None
+        self.assertEqual(detail[0], "planning")
+
+    def test_probe_timeout_attributes_planning_even_if_empty_make_plan_is_optimal(self):
+        self.setup_wood()
+        unknown = planner.Plan((), Counter(), "unknown", None, 2)
+        optimal_empty = planner.Plan((), Counter(), "optimal", None)
+        with (
+            patch.object(scheduler, "production_plan", return_value=unknown),
+            patch.object(scheduler, "plan", return_value=optimal_empty),
+        ):
+            status, detail = self.once()
+        self.assertEqual(status, "blocked")
+        assert detail is not None
+        self.assertEqual(detail[0], "planning")
+
+    def test_wait_attributes_infeasible_plan_to_planning_not_building(self):
+        self.setup_wood()
+        infeasible = planner.Plan((), Counter(), "infeasible", None, 2)
+        with (
+            patch.object(scheduler, "production_plan", return_value=infeasible),
+            patch.object(scheduler, "plan", return_value=infeasible),
+        ):
+            status, detail = self.once()
+        self.assertEqual(status, "blocked")
+        assert detail is not None
+        self.assertEqual(detail[0], "planning")
+
+    def test_wait_ignores_stale_rescanned_and_recipe_exclusions(self):
+        building = self.setup_wood()
+        memory = scheduler._ProductionMemory(self.t.account)
+        session = scheduler.ProductionSession(
+            self.task,
+            self.t,
+            self.scanned,
+            False,
+            scheduler._BuildingSession(self.task),
+            memory,
+            rescanned={300000},
+            recipe_excluded={(999999, building, 0)},
+            snapshot=self.t.read(),
+            demand=[planner.Step(350000, TERMINAL_RECIPES[350000], 1, ((300000, 3),), 1)],
+            current_plan=planner.Plan((), Counter(), "optimal", None),
+        )
+        self.assertEqual(session.wait(), scheduler.State.BLOCKED)
+        assert session.failure is not None
+        self.assertEqual(session.failure[0], "building")
+
+        session.failure = None
+        session.recipe_excluded.add((TERMINAL_RECIPES[350000].recipe_id, building, 0))
+        self.assertEqual(session.wait(), scheduler.State.BLOCKED)
+        assert session.failure is not None
+        self.assertEqual(session.failure[0], "recipe")
+
+        session.failure = None
+        session.shortage_excluded.add((TERMINAL_RECIPES[350000].recipe_id, building, 0))
+        self.assertEqual(session.wait(), scheduler.State.BLOCKED)
+        assert session.failure is not None
+        self.assertEqual(session.failure[0], "materials")
+
+    def test_wait_reports_locked_even_when_other_request_misses_materials(self):
+        self.t.add_request(50045, 1)
+        self.t.add_request(350000, 1)
+        stock = dict.fromkeys(required_items(self.t.read()), 0)
+        self.load(stock)
+        self.forge.open_recipe.side_effect = ForgeRecipeLockedError("locked")
+        memory = scheduler._ProductionMemory(self.t.account)
+        memory.locked.update({7, 8, 19, 6})
+        session = scheduler.ProductionSession(
+            self.task,
+            self.t,
+            self.scanned,
+            True,
+            scheduler._BuildingSession(self.task),
+            memory,
+            snapshot=self.t.read(),
+            demand=[],
+            current_plan=planner.Plan((), Counter({300000: 3}), "optimal", None),
+        )
+        self.assertEqual(session.wait(), scheduler.State.BLOCKED)
+        assert session.failure is not None
+        self.assertEqual(session.failure[0], "locked")
+
+    def test_repeated_shortage_exclusion_survives_replan_and_attributes_materials(self):
+        self.setup_wood()
+        self.scan.return_value = {300000: 3, 350000: 0}
+        self.panel.open_recipe.side_effect = [InsufficientMaterials("red"), InsufficientMaterials("red")]
+        status, detail = self.once()
+        self.assertEqual(status, "blocked")
+        assert detail is not None
+        self.assertEqual(detail[0], "materials")
+        self.assertEqual(self.panel.open_recipe.call_count, 2)
+        self.panel.start_batch.assert_not_called()
+
+    def test_missing_recipe_exclusion_survives_replan_and_attributes_recipe(self):
+        self.setup_wood()
+        self.panel.open_recipe.side_effect = RecipeNotFoundError("missing")
+        status, detail = self.once()
+        self.assertEqual(status, "blocked")
+        assert detail is not None
+        self.assertEqual(detail[0], "recipe")
+        self.panel.open_recipe.assert_called_once()
+        self.panel.start_batch.assert_not_called()
+
+    def test_dispatch_exclusion_attributes_even_when_initial_demand_was_empty(self):
+        building = self.setup_wood()
+        step = planner.Step(350000, TERMINAL_RECIPES[350000], 1, ((300000, 3),), 1, building, 0, 0, 3)
+        session = scheduler.ProductionSession(
+            self.task,
+            self.t,
+            self.scanned,
+            False,
+            scheduler._BuildingSession(self.task),
+            scheduler._ProductionMemory(self.t.account),
+            observations={(building, 0): scheduler.BuildingObservation(building, 0, 0, Mock(), 1)},
+            snapshot=self.t.read(),
+            demand=[],
+            demand_status="unknown",
+            current_plan=planner.Plan((step,), Counter(), "optimal", 100),
+        )
+        self.panel.open_recipe.side_effect = RecipeNotFoundError("missing")
+        self.assertEqual(session.dispatch(), scheduler.State.PLAN)
+        session.current_plan = planner.Plan((), Counter(), "optimal", None)
+        self.assertEqual(session.wait(), scheduler.State.BLOCKED)
+        assert session.failure is not None
+        self.assertEqual(session.failure[0], "recipe")
+
+    def test_dispatch_groups_ready_steps_by_building_without_revisiting(self):
+        self.load({300000: 18, 300001: 6})
+        self.panel.start_batch.side_effect = lambda recipe, runs, **kw: StartedBatch(runs, kw["inputs"])
+        a = HomeBuilding.WORKBENCH
+        b = HomeBuilding.WORKSHOP
+        s_a1 = planner.Step(350000, TERMINAL_RECIPES[350000], 2, ((300000, 3),), 1, a, 0, 0, 6)
+        s_b1 = planner.Step(350001, TERMINAL_RECIPES[350001], 2, ((300001, 3),), 2, b, 0, 0, 24)
+        s_a2 = planner.Step(350000, TERMINAL_RECIPES[350000], 4, ((300000, 3),), 1, a, 0, 6, 18)
+        bs = scheduler._BuildingSession(self.task)
+        bs.nav = self.nav
+        bs.current = (HomeBuilding.SMELTERY, 0)
+        session = scheduler.ProductionSession(
+            self.task,
+            self.t,
+            self.scanned,
+            False,
+            bs,
+            scheduler._ProductionMemory(self.t.account),
+            observations={
+                (a, 0): scheduler.BuildingObservation(a, 0, 0, Mock(), 4),
+                (b, 0): scheduler.BuildingObservation(b, 0, 0, Mock(), 4),
+            },
+            snapshot=self.t.read(),
+            demand=[s_a1, s_b1, s_a2],
+            current_plan=planner.Plan((s_a1, s_b1, s_a2), Counter(), "optimal", 100),
+        )
+        self.assertEqual(session.dispatch(), scheduler.State.WAIT)
+        self.assertEqual([c.args[0] for c in self.nav.open.call_args_list], [a, b])
+        self.assertEqual([c.args[1] for c in self.panel.start_batch.call_args_list], [2, 4, 2])
+
+    def test_dispatch_groups_same_building_instances_without_revisiting(self):
+        self.load({301000: 18})
+        self.panel.start_batch.side_effect = lambda recipe, runs, **kw: StartedBatch(runs, kw["inputs"])
+        f = HomeBuilding.FURNACE
+        r = TERMINAL_RECIPES[351000]
+        s0 = planner.Step(351000, r, 1, ((301000, 3),), 1, f, 0, 0, 3)
+        s1 = planner.Step(351000, r, 1, ((301000, 3),), 1, f, 1, 0, 3)
+        s2 = planner.Step(351000, r, 1, ((301000, 3),), 1, f, 0, 3, 6)
+        card0, card1 = Mock(), Mock()
+        bs = scheduler._BuildingSession(self.task)
+        bs.nav = self.nav
+        bs.current = (HomeBuilding.SMELTERY, 0)
+        session = scheduler.ProductionSession(
+            self.task,
+            self.t,
+            self.scanned,
+            False,
+            bs,
+            scheduler._ProductionMemory(self.t.account),
+            observations={
+                (f, 0): scheduler.BuildingObservation(f, 0, 0, card0, 4),
+                (f, 1): scheduler.BuildingObservation(f, 1, 0, card1, 4),
+            },
+            snapshot=self.t.read(),
+            demand=[s0, s1, s2],
+            current_plan=planner.Plan((s0, s1, s2), Counter(), "optimal", 100),
+        )
+        self.assertEqual(session.dispatch(), scheduler.State.WAIT)
+        self.assertEqual([c.args[1] for c in self.nav.open.call_args_list], [card0, card1])
+        self.assertEqual(self.panel.start_batch.call_count, 3)
+
+    def test_dispatch_does_not_steal_shared_stock_ahead_of_earlier_step_or_partial(self):
+        # Case 1: Only enough wood for B(0) (3 wood). A(10) must NOT jump ahead and steal it.
+        self.load({300000: 3, 300001: 3})
+        self.panel.start_batch.side_effect = lambda recipe, runs, **kw: StartedBatch(runs, kw["inputs"])
+        a = HomeBuilding.WORKSHOP
+        b = HomeBuilding.WORKBENCH
+        s_b0 = planner.Step(350000, TERMINAL_RECIPES[350000], 1, ((300000, 3),), 1, b, 0, 0, 3)
+        s_a0 = planner.Step(350001, TERMINAL_RECIPES[350001], 1, ((300001, 3),), 2, a, 0, 0, 12)
+        s_a1 = planner.Step(350000, TERMINAL_RECIPES[350000], 1, ((300000, 3),), 3, a, 0, 12, 15)
+        bs = scheduler._BuildingSession(self.task)
+        bs.nav = self.nav
+        bs.current = (a, 0)
+        session = scheduler.ProductionSession(
+            self.task,
+            self.t,
+            self.scanned,
+            False,
+            bs,
+            scheduler._ProductionMemory(self.t.account),
+            observations={
+                (a, 0): scheduler.BuildingObservation(a, 0, 0, Mock(), 4),
+                (b, 0): scheduler.BuildingObservation(b, 0, 0, Mock(), 4),
+            },
+            snapshot=self.t.read(),
+            demand=[s_b0, s_a0, s_a1],
+            current_plan=planner.Plan((s_b0, s_a0, s_a1), Counter(), "optimal", 100),
+        )
+        self.assertEqual(session.dispatch(), scheduler.State.WAIT)
+        self.assertEqual(
+            [(c.args[0].name, c.args[1]) for c in self.panel.start_batch.call_args_list],
+            [(TERMINAL_RECIPES[350001].name, 1), (TERMINAL_RECIPES[350000].name, 1)],
+        )
+
+        # Case 2: B(0) is partial (wants 2, stock only covers 1). Later A(0) sharing the same stock must not run.
+        self.panel.start_batch.reset_mock()
+        self.nav.open.reset_mock()
+        self.t = HomeTerminal("")
+        self.load({300000: 3, 300001: 0})
+        p_b0 = planner.Step(350000, TERMINAL_RECIPES[350000], 2, ((300000, 3),), 1, b, 0, 0, 6)
+        p_a0 = planner.Step(350000, TERMINAL_RECIPES[350000], 1, ((300000, 3),), 2, a, 0, 0, 3)
+        bs2 = scheduler._BuildingSession(self.task)
+        bs2.nav = self.nav
+        bs2.current = (a, 0)
+        session2 = scheduler.ProductionSession(
+            self.task,
+            self.t,
+            self.scanned,
+            False,
+            bs2,
+            scheduler._ProductionMemory(self.t.account),
+            observations={
+                (a, 0): scheduler.BuildingObservation(a, 0, 0, Mock(), 4),
+                (b, 0): scheduler.BuildingObservation(b, 0, 0, Mock(), 4),
+            },
+            snapshot=self.t.read(),
+            demand=[p_b0, p_a0],
+            current_plan=planner.Plan((p_b0, p_a0), Counter(), "optimal", 100),
+        )
+        self.assertEqual(session2.dispatch(), scheduler.State.SYNC_INVENTORY)
+        self.panel.start_batch.assert_called_once()
+        self.assertEqual(self.panel.start_batch.call_args.args[1], 1)
+        self.assertEqual(self.nav.open.call_args.args[0], b)

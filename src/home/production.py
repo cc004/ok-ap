@@ -7,6 +7,7 @@ from itertools import chain
 
 from cv2.typing import MatLike
 from ok import WaitFailedException
+from ok.feature.Box import Box
 
 from src.data.feature_list import FeatureList
 from src.data.home_buildings import HomeBuilding
@@ -14,7 +15,7 @@ from src.data.home_orders import CRAFTS_BY_BUILDING
 from src.data.home_recipes import HomeRecipe
 from src.data.page import PageNotFoundError
 from src.home.buildings import BuildingNavigator
-from src.home.reading import HomeReadError, clean, item_name
+from src.home.reading import HomeReadError, clean, item_name, recognize
 from src.image.home_items import crop, reference_frame
 from src.image.home_recipes import (
     RECIPE_GRID,
@@ -33,6 +34,7 @@ from src.interaction.cloud_game import CloudInteraction, cloud_scroll_budget
 
 QUEUE_CAPACITY = 4
 IDLE_SLOT_BOX = (0.105, 0.510, 0.165, 0.866)
+QUEUE_CLAIM_BOX = (0.21, 0.49, 0.25, 0.90)
 QUALITY_SWITCH = (0.636, 0.483, 0.827, 0.546)
 UPGRADE_CHANCE = (0.758, 0.348, 0.877, 0.409)
 QUANTITY_ROW_Y = 0.762
@@ -67,6 +69,39 @@ class InsufficientMaterials(RuntimeError):
 class StartedBatch:
     quantity: int
     inputs: tuple[tuple[int, int], ...]
+    preview_seconds: int | None = None
+
+
+def _duration_range(pattern, text):
+    """小时级显示省略秒。返回画面可能表示的最短和最长时长。"""
+    if not text or not (match := pattern.fullmatch(text)):
+        return None
+    hours, minutes, seconds = match.groups()
+    if hours is not None:
+        if not int(hours) or minutes is None or seconds is not None:
+            return None
+    elif seconds is None:
+        return None
+    h, m, s = (int(part or 0) for part in (hours, minutes, seconds))
+    if m >= 60 or s >= 60:
+        return None
+    total = h * 3600 + m * 60 + s
+    return total, total + (59 if h else 0)
+
+
+def queue_head_seconds(task, frame, building: HomeBuilding) -> int | None:
+    """只读第一格时钟右侧的倒计时，避开上方的已做数量和下方的排队项。"""
+    if frame is None:
+        return None
+    image = reference_frame(frame)
+    strip = image[704:738, 210:341] if building == HomeBuilding.FORGE else image[597:631, 324:455]
+    labels = recognize(task, [strip])
+    if not labels:
+        return None
+    for pattern in task.lang.home_production.matchers_for_all_locales("queue_duration"):
+        if isinstance(pattern, re.Pattern) and (duration := _duration_range(pattern, labels[0])):
+            return duration[1] or None
+    return None
 
 
 def count_idle_slots(task, frame: MatLike) -> int:
@@ -79,6 +114,25 @@ def count_idle_slots(task, frame: MatLike) -> int:
             limit=QUEUE_CAPACITY,
         )
     )
+
+
+def find_claim_baskets(task, frame: MatLike | None, region=QUEUE_CLAIM_BOX) -> list[Box]:
+    """只观察队列右侧的领取篮子，收取仍走家园统一入口。"""
+    if frame is None:
+        return []
+    hits = task.find_feature(
+        FeatureList.home_hatch_collect,
+        box=task.box_of_screen(*region),
+        use_gray_scale=True,
+        threshold=0.72,
+        frame=frame,
+        limit=QUEUE_CAPACITY,
+    )
+    deduped: list[Box] = []
+    for box in sorted(hits, key=lambda box: box.y):
+        if not deduped or abs(box.y - deduped[-1].y) > max(16, box.height // 2):
+            deduped.append(box)
+    return deduped[:QUEUE_CAPACITY]
 
 
 def scroll_views(
@@ -204,12 +258,20 @@ class ProductionPanel:
 
     def read_queue(self, label):
         previous = None
+        full_since = 0.0
         for frame in self.task.loop(5, raise_if_time_out=False):
             if frame is None or not self.on_building(frame):
                 previous = None
                 continue
             free = self.count_idle_slots(frame)
-            if free is not None and free == previous:
+            if free == 0 and previous != 0:
+                full_since = self.task.active_time()
+            # 满槽时，完成标记先出现，领取篮子稍后才播放入场动画。
+            if (
+                free is not None
+                and free == previous
+                and (free or self.task.active_time() - full_since >= 1.2 or find_claim_baskets(self.task, frame))
+            ):
                 return frame, free
             previous = free
             self.task.sleep(0.1)
@@ -218,7 +280,8 @@ class ProductionPanel:
     def _words(self, frame, region):
         h, w = frame.shape[:2]
         return [
-            (b.name, b.center()[0] / w, b.center()[1] / h) for b in self.task.ocr(*region, frame=frame, threshold=0.55)
+            (b.name, b.center()[0] / w, b.center()[1] / h)
+            for b in self.task.ocr(*region, frame=frame, threshold=0.55, log=True)
         ]
 
     def _text(self, frame, region):
@@ -350,6 +413,22 @@ class ProductionPanel:
         value = self._text(frame, (0.730, 0.735, 0.798, 0.789))
         return int(value) if value.isdecimal() else None
 
+    def _preview_seconds(self, frame, base_seconds: int) -> int | None:
+        """开始生产按钮上方为加速时间，下方原时间必须与本批数量和配方对应。"""
+        image = reference_frame(frame)
+        labels = recognize(self.task, [image[881:907, 1308:1472], image[907:928, 1308:1472]])
+        if len(labels) != 2:
+            return None
+        for pattern in self.task.lang.home_production.matchers_for_all_locales("batch_duration"):
+            if not isinstance(pattern, re.Pattern):
+                continue
+            base = _duration_range(pattern, labels[1])
+            if base and base[0] <= base_seconds <= base[1]:
+                actual = _duration_range(pattern, labels[0])
+                if actual and actual[0] > 0 and actual[1] < base_seconds:
+                    return actual[1]
+        return None
+
     def no_upgrade_chance(self, frame):
         return self._production_match("no_upgrade_chance", self._text(frame, UPGRADE_CHANCE))
 
@@ -368,7 +447,7 @@ class ProductionPanel:
                     return frame
                 priority = target
             self.task.click(*control[1:], after_sleep=0.30)
-        raise HomeReadError(f"Cannot verify {target} ingredient priority")
+        raise HomeReadError(f"Cannot verify {target} ingredient priority: recipe={recipe.name}, waiting={priority}")
 
     has_red_ingredient_count = staticmethod(has_red_ingredient_count)
 
@@ -478,6 +557,7 @@ class ProductionPanel:
         frame, actual = self._quantity_preview(verify, limit=requested)
         if actual == 0:
             raise InsufficientMaterials(f"Insufficient ingredients for {recipe.name}")
+        preview_seconds = self._preview_seconds(frame, recipe.seconds * actual)
 
         def same_preview(current):
             return verify(current) and not self.has_red_ingredient_count(current) and self._quantity(current) == actual
@@ -517,7 +597,7 @@ class ProductionPanel:
                         # One stable new slot confirms the start only. The backpack
                         # will tell us how many units the request actually gained.
                         if stable and free == free_before - 1:
-                            return StartedBatch(actual, inputs)
+                            return StartedBatch(actual, inputs, preview_seconds)
                         self.task.sleep(0.1)
                         continue
                     if changed or not stable or self.task.active_time() < retry_at:

@@ -17,6 +17,7 @@ from src.data.page import (
     page_commission_daily_material,
     page_main,
 )
+from src.gui.grouped_dropdown_editor import GroupedDropDownEditor
 from src.icons import Icons
 from src.image.button_detector import ButtonThresholds
 
@@ -101,7 +102,8 @@ BOARD_POWER_BOX = (0.8693, 0.0278, 0.9172, 0.0537)
 # F1 活动列表和活动关卡页共用左上标题位置。关卡页的体力在活动货币左边。
 EVENT_HEADER_BOX = (0.043, 0.012, 0.19, 0.068)
 EVENT_LIST_BOX = (0.012, 0.105, 0.214, 0.936)
-EVENT_VIEW_BOX = (0.710, 0.773, 0.925, 0.836)
+# 上下预留留白，避免过扁的裁剪导致短按钮文字（如日文「確認」）在 OCR 检测时漏框。
+EVENT_VIEW_BOX = (0.710, 0.750, 0.925, 0.860)
 EVENT_POWER_BOX = (0.763, 0.023, 0.818, 0.058)
 EVENT_COST_BOX = (0.900, 0.600, 0.921, 0.645)
 EVENT_CHAPTER_BOX = (0.68, 0.150, 0.915, 0.215)
@@ -153,6 +155,7 @@ class CommissionDailyTask(BaseGameTask):
         "选择委托": {
             "type": "drop_down",
             "options": [stage for stages in ALL_COMISSIONS.values() for stage in stages],
+            "editor_factory": GroupedDropDownEditor.from_form,
             "option_groups": {
                 "每日委托-基础材料": ALL_COMISSIONS["daily_material"],
                 "每日委托-首领挑战": ALL_COMISSIONS["daily_boss"],

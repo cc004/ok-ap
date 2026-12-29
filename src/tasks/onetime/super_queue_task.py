@@ -5,14 +5,20 @@ import time
 from copy import deepcopy
 from dataclasses import replace
 
+from ok import TaskDisabledException
+
+from src.account.context import AccountScope
 from src.account.store import account_key
+from src.core.game_lifecycle import wait_with_game_closed
 from src.core.game_window import capture_manual_frame
 from src.core.local_meta import local_package
 from src.core.subroute_settings import runnable_subroutes, subroute_settings
-from src.data.page import Page
+from src.core.trigger_suspension import suspend_trigger_tasks
+from src.data.page import Page, page_home
 from src.home.forge import ForgeTargetingOccupiedError
-from src.home.scheduler import run_once
+from src.home.market import SaleWindow
 from src.home.terminal import HomeTerminal
+from src.home.travel import switch_home
 from src.image.bond_level_up import bond_level_up_visible
 from src.image.map_location import locate_player
 from src.patrol import Patrol, PatrolPoint, PatrolScheduler
@@ -24,8 +30,9 @@ from src.super_queue.model import PRODUCTION, Plan
 from src.super_queue.scheduler import Defer, Done, Scheduler, State
 from src.super_queue.store import TimingStore, load_selected_plan
 from src.tasks.account_session import check_terminal_account
-from src.tasks.onetime.daily_task import DailyTask
-from src.tasks.queue_members import InvalidMember, MemberSession, ReviewRequired, registered, task_options
+from src.tasks.daily.home_config import HomeSettings
+from src.tasks.home_production import ProductionJob, has_production_work
+from src.tasks.queue_members import InvalidMember, MemberSession, ReviewRequired, registered
 from src.tasks.queue_recovery import MemberRecovery
 
 
@@ -34,6 +41,7 @@ class SuperQueueTask(BaseRouteTask):
 
     ensure_main_on_start = False
     owns_game = True
+    suspend_trigger_tasks = True
     scroll_cursor_delay = 0.06
     once_sleep_time = 0.45
 
@@ -50,6 +58,9 @@ class SuperQueueTask(BaseRouteTask):
         self._preparing_member = False
         self._queue = None
         self._home_terminal: HomeTerminal | None = None
+        self.sale_plan: dict[int, str] | None = None
+        self.sale_window: SaleWindow | None = None
+        self.close_game_after: float | None = None
         self._timing: TimingStore | None = None
         self.snapshot: State | None = None
         self._tasks = {}
@@ -81,10 +92,17 @@ class SuperQueueTask(BaseRouteTask):
         return super().next_frame()
 
     def _inspect_frame(self, frame):
-        # 归位时尚未开始移动，空帧交给页面循环跳过。路线运行时仍须立即中止。
-        if frame is None and (self._preparing_member or (self.queue_context and self.queue_context.recovering)):
+        # 归位、随队制作和 Agent 接管时由各自的画面循环处理空帧。
+        ctx = self.queue_context
+        if frame is None and (
+            self._preparing_member
+            or (ctx and (ctx.recovering or ctx.member == PRODUCTION or ctx.agent_deadline is not None))
+        ):
             return
         super()._inspect_frame(frame)
+        # Include frames read directly by the agent's Python scripts on the executor.
+        if ctx and ctx.agent_deadline is not None and ctx.agent_on_frame is not None:
+            ctx.agent_on_frame(frame)
 
     def _prepare_member(self):
         self._logged_in = False
@@ -184,31 +202,22 @@ class SuperQueueTask(BaseRouteTask):
         snapshot = self.home_terminal.read()
         self.blocked.clear()
         owners = {r.get("owner") for r in snapshot["requests"]}
-        work = bool(snapshot["requests"] or snapshot["batches"])
+        work = has_production_work(snapshot)
+        now = time.time()
+        sale_due = self.sale_window is not None and self.sale_window.next_at(now) <= now
+        if sale_due:
+            self.queue.wake_home(now)
         for key, member in self.queue.members.items():
             if member.kind == "order" and f"queue/{state.plan.id}/{key}" in owners and key not in state.runs:
                 self.blocked.add(key)
                 if not member.schedule and state.history[key].result != "pending":
-                    self.queue.note(key, time.time(), "pending")
+                    self.queue.note(key, now, "pending")
         for key, task in self._tasks.items():
             member = self.queue.members[key]
-            if ((work or state.runs.keys() - {key}) and self._multi_account(member, task)) or (
-                "home.orders" in owners and self._selects_orders(member, task)
-            ):
+            # 家园每日会按当前看板更新旧请求，只有切号成员需要等待账本结清。
+            if (work or sale_due or state.runs.keys() - {key}) and self._multi_account(member, task):
                 self.blocked.add(key)
-        return state.plan.production and work
-
-    def _selects_orders(self, member, task):
-        if not isinstance(task, DailyTask):
-            return getattr(task, "submits_home_orders", False)
-        run = self.queue.state.runs.get(member.id)
-        if run and "daily" in run.checkpoint and task.home_order.switch_key not in run.checkpoint["daily"]["all"]:
-            return False
-        try:
-            options = task_options(task, member.options, self.queue.state.plan.account)
-            return options[task.home_order.switch_key]
-        except InvalidMember:
-            return False
+        return sale_due or (state.plan.production and work)
 
     @staticmethod
     def _multi_account(member, task):
@@ -222,39 +231,46 @@ class SuperQueueTask(BaseRouteTask):
         plan = replace(plan, account=account_key(plan.account))
         self._timing = None if self.trial else TimingStore(plan)
         history = self._timing.load() if self._timing else {}
-        self._queue = Scheduler(State(plan, history=history))
+        self._queue = Scheduler(State(plan, history=history), single_pass=self.trial)
         self._tasks = self._member_tasks()
         self.blocked.clear()
         self.skip_id = ""
         self.wait_message = ""
         self._home_terminal = HomeTerminal(plan.account)
+        self.sale_plan = None
+        self.sale_window = None
+        self.close_game_after = None
         self._publish()
 
     def run(self):
         plan, self.pending_plan = self.pending_plan, None
         key, self.single_route_key = self.single_route_key, None
         failure = None
-        try:
-            if key:
-                return self._single(key)
-            if plan is None:
-                raise ValueError(self.tr("请从超级队列或家园终端启动。"))
-            self._retry_storage(lambda: self._load(plan))
-            self._dispatch()
-        except BaseException as exc:
-            failure = exc
-            raise
-        finally:
+        with suspend_trigger_tasks(self.executor):
             try:
-                if self._queue is not None:
-                    self._finish_queue(failure)
+                if key:
+                    return self._single(key)
+                if plan is None:
+                    raise ValueError(self.tr("请从超级队列或家园终端启动。"))
+                self._retry_storage(lambda: self._load(plan))
+                self._dispatch()
+            except BaseException as exc:
+                failure = exc
+                raise
             finally:
-                self._queue = None
-                self._home_terminal = None
-                self._timing = None
-                self._tasks.clear()
-                self.single_kind = ""
-                self.trial = False
+                try:
+                    if self._queue is not None:
+                        self._finish_queue(failure)
+                finally:
+                    self._queue = None
+                    self._home_terminal = None
+                    self.sale_plan = None
+                    self.sale_window = None
+                    self.close_game_after = None
+                    self._timing = None
+                    self._tasks.clear()
+                    self.single_kind = ""
+                    self.trial = False
 
     def _finish_queue(self, failure):
         state = self.queue.state
@@ -279,14 +295,13 @@ class SuperQueueTask(BaseRouteTask):
     def _dispatch(self):
         queue = self.queue
         state = queue.state
+        hibernation_failed_for = None
         for _ in self.loop(time_out=math.inf, yield_frame=False):
             self.executor.check_enabled()
             if self.paused or self.executor.paused:
                 self.executor.sleep(0.1)
                 continue
             available = self._retry_storage(self._check_home)
-            if self.trial:
-                self.blocked.update(k for k, history in state.history.items() if history.end is not None)
             now = time.time()
             key = queue.select(now, production=available, blocked=self.blocked)
             if queue.dirty:
@@ -294,6 +309,41 @@ class SuperQueueTask(BaseRouteTask):
             if not key:
                 if self.trial:
                     return
+                home_waiting = (
+                    PRODUCTION.id in state.runs and state.runs[PRODUCTION.id].phase == "waiting"
+                ) or self.sale_window is not None
+                wake_at = queue.next_at
+                if self.sale_window is not None:
+                    sale_at = self.sale_window.next_at(now)
+                    wake_at = sale_at if wake_at is None else min(wake_at, sale_at)
+                if (
+                    home_waiting
+                    and self.close_game_after is not None
+                    and wake_at is not None
+                    and wake_at - now > self.close_game_after
+                    and hibernation_failed_for != wake_at
+                ):
+
+                    def _on_closed(due):
+                        self.wait_message = (
+                            self.tr("已关闭游戏，下次运行") + " " + time.strftime("%m-%d %H:%M:%S", time.localtime(due))
+                        )
+                        self._publish()
+
+                    def _on_relaunching():
+                        self.wait_message = self.tr("正在重新启动游戏…")
+                        self._publish()
+
+                    restarted = wait_with_game_closed(
+                        self,
+                        wake_at,
+                        on_closed=_on_closed,
+                        on_relaunching=_on_relaunching,
+                    )
+                    if restarted is True:
+                        self.wait_message = ""
+                        continue
+                    hibernation_failed_for = wake_at
                 if queue.next_at:
                     self.wait_message = (
                         self.tr("下次运行") + " " + time.strftime("%m-%d %H:%M:%S", time.localtime(queue.next_at))
@@ -350,6 +400,10 @@ class SuperQueueTask(BaseRouteTask):
         if m.kind == "task":
             return ctx.task()
         if m == PRODUCTION:
+            # 家园回访与下单成员使用同一方案账号。已有的会话身份仍由终端核验。
+            if not self.has_account_binding and not self.current_account_id:
+                with self.use_account(AccountScope.load(self.queue.state.plan.account)):
+                    return self._produce(ctx)
             return self._produce(ctx)
         try:
             plan = (route_store if m.kind == "route" else patrol_store).load(m.target)
@@ -371,16 +425,45 @@ class SuperQueueTask(BaseRouteTask):
             self.run_route(plan)
         else:
             self.run_patrol(plan.directory)
-        return ctx.result or Done()
+        return ctx.result or Done(detail=" ".join(ctx.blocked_segments.values()))
 
     def _produce(self, ctx):
-        self._prepare_member()
         check_terminal_account(self, self.home_terminal)
-        scanned = set()
+        self._prepare_member()
+        if not ctx.queue.state.plan.production:
+            return self._advance_production(ctx)
+
+        entered = self._open_production_terminal()
+        result = self._advance_production(ctx)
+        if ctx.pending_review:
+            raise ReviewRequired(ctx.pending_review)
+        if entered:
+            self._prepare_member()
+            switch_home(self, target="world")
+            # 让位给日常或跳过时，短回访期限可能已在返程加载中到期。
+            if isinstance(result, Defer):
+                result = replace(result, due=max(result.due, time.time() + 1))
+        return result
+
+    def _open_production_terminal(self) -> bool:
+        entered = switch_home(self, target="home") == "home"
+        if not self.ui_goto(page_home, interval=1.5):
+            raise TaskDisabledException()
+        return entered
+
+    def _advance_production(self, ctx):
+        if self.sale_plan is None:
+            # 队列可能先接手上次遗留的制作，尚未运行本轮日常。
+            from src.tasks.onetime.home_daily_task import HomeDailyTask
+
+            home = next((t for t in self.executor.onetime_tasks if isinstance(t, HomeDailyTask)), None)
+            self.sale_plan = HomeSettings.read(self.account_scope.config_for(home) if home else {}).sale_plan
+        job = ProductionJob(self.home_terminal, sale_window=self.sale_window, sale_plan=self.sale_plan)
         wake_at = 0
         for _ in self.loop(time_out=math.inf, yield_frame=False):
             self.executor.check_enabled()
-            delay = wake_at - time.time()
+            now = time.time()
+            delay = wake_at - now
             if delay > 0:
                 if self.skip_id == ctx.run.id:
                     return Defer(time.time() + 5, {})
@@ -389,7 +472,7 @@ class SuperQueueTask(BaseRouteTask):
             ctx.replay_checkpoint = None
             before = self.home_terminal.read()
             try:
-                status, detail = run_once(self, self.home_terminal, scanned=scanned)
+                status, detail = job.advance(self, produce=ctx.queue.state.plan.production)
             except ForgeTargetingOccupiedError as exc:
                 raise ReviewRequired(str(exc)) from exc
             after = self.home_terminal.read()
@@ -398,7 +481,15 @@ class SuperQueueTask(BaseRouteTask):
             if status == "waiting":
                 if self.skip_id == ctx.run.id:
                     return Defer(time.time() + 5, {})
-                if detail - time.time() > ctx.queue.state.plan.threshold:
+                # 日常清单还有可运行的项目时，即便只等几秒也先交还操作权。
+                waiting_task = any(
+                    r.phase == "yielded" and getattr(self._tasks.get(r.member_id), "uses_home", False)
+                    for r in ctx.queue.state.runs.values()
+                )
+                limit = 0 if waiting_task else ctx.queue.state.plan.threshold
+                if self.close_game_after is not None:
+                    limit = min(limit, self.close_game_after)
+                if detail - time.time() > limit:
                     return Defer(detail, {})
                 wake_at = detail
             elif status == "blocked":

@@ -2,8 +2,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
-from ok import WaitFailedException
+from ok import Box, WaitFailedException
 
+from src.core.base_game_task import BaseGameTask
 from src.data.home_buildings import HomeBuilding
 from src.home.buildings import BuildingNavigator
 from src.home.production import QUANTITY_ROW_Y, ProductionPanel
@@ -25,6 +26,53 @@ class CloudBuildingTests(unittest.TestCase):
         self.first = np.full((132, 240, 3), 60, dtype=np.uint8)
         self.last = self.first.copy()
         self.last[10:60, :, :] = 140
+
+    def test_open_verifies_blocked_or_late_frame_without_clicking(self):
+        self.task.loop = BaseGameTask.loop.__get__(self.task)
+        self.task.loop_with_raid_notice = BaseGameTask.loop_with_raid_notice.__get__(self.task)
+        target = Box(283, 598, 40, 40)
+        self.nav.list_ready = Mock(return_value=True)
+        for elapsed, arrived in ((1, True), (10.1, True), (10.1, False)):
+            with self.subTest(elapsed=elapsed, arrived=arrived):
+                self._now = 0
+
+                def capture():
+                    self._now = elapsed
+                    return self.first
+
+                self.task.next_frame.side_effect = capture
+                self.nav.on_building = Mock(return_value=arrived)
+                with patch("src.core.base_game_task.raid_notice_visible", return_value=elapsed < 10):
+                    if arrived:
+                        self.nav.open(HomeBuilding.HATCH_STATION, target)
+                    else:
+                        with self.assertRaises(WaitFailedException):
+                            self.nav.open(HomeBuilding.HATCH_STATION, target)
+                self.nav.on_building.assert_called_once_with(self.first, HomeBuilding.HATCH_STATION)
+                self.nav.list_ready.assert_not_called()
+                self.task.click_box.assert_not_called()
+
+    def test_open_rechecks_station_after_raid_notice(self):
+        target = Box(283, 598, 40, 40)
+        fresh = Box(286, 598, 40, 40)
+
+        def frames():
+            for self._now in (0, 6, 12):
+                yield self.first
+            yield self.last
+            yield "opened"
+
+        self.task.next_frame.side_effect = frames()
+        self.task.loop = BaseGameTask.loop.__get__(self.task)
+        self.task.loop_with_raid_notice = BaseGameTask.loop_with_raid_notice.__get__(self.task)
+        self.nav.list_ready = Mock(side_effect=lambda frame: frame is self.last)
+        self.nav.on_building = Mock(side_effect=lambda frame, _: isinstance(frame, str))
+        self.nav.cards = Mock(return_value={0: fresh})
+        with patch("src.core.base_game_task.raid_notice_visible", side_effect=lambda frame: frame is self.first):
+            self.nav.open(HomeBuilding.HATCH_STATION, target)
+        self.assertEqual(self.task.sleep.call_count, 3)
+        self.nav.cards.assert_called_once_with(HomeBuilding.HATCH_STATION, self.last)
+        self.task.click_box.assert_called_once_with(fresh, after_sleep=0.6)
 
     def test_ignores_sprite_changes_at_top(self):
         animated = self.first.copy()

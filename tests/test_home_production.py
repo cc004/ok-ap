@@ -8,10 +8,11 @@ from ok.feature.Box import Box
 from ok.feature.FeatureSet import FeatureSet
 
 from src.config import config
+from src.data.feature_list import FeatureList
 from src.data.home_buildings import HomeBuilding
 from src.data.home_recipes import HOME_RECIPES, RECIPES_BY_BUILDING
 from src.data.lang import get_lang_accessor
-from src.data.page import PageNotFoundError
+from src.data.page import PageNotFoundError, page_home_buildings
 from src.home.buildings import BuildingNavigator
 from src.home.production import (
     QUALITY_SWITCH,
@@ -19,11 +20,12 @@ from src.home.production import (
     SCROLL_AFTER_SLEEP,
     ProductionPanel,
     RecipeNotFoundError,
+    queue_head_seconds,
 )
 from src.home.reading import HomeReadError
 from src.image.home_recipes import recipe_tab_pos
 from src.image.stability import RegionSettle, changed_pixel_ratio, stability_sample
-from src.tasks.onetime.home_order_task import HomeOrderTask
+from src.tasks.onetime.home_daily_task import HomeDailyTask
 from tests.test_home_fixtures import fixture_frame, screen_executor
 
 ORNAMENT = "spirit_horn_ornament"
@@ -34,7 +36,7 @@ class ProductionPanelTests(unittest.TestCase):
         executor = Mock(config=config, locale="zh_CN", pause_start=None, text_fix={}, ocr_po_translation=None)
         executor.method.width, executor.method.height = 1920, 1080
         executor.device_manager.supported_ratio = 16 / 9
-        self.task = HomeOrderTask(executor, Mock(tr=str))
+        self.task = HomeDailyTask(executor, Mock(tr=str))
         self.task.config = {}
         self.task.lang = get_lang_accessor("zh_CN")
         self.task.tr = lambda message: message
@@ -43,7 +45,40 @@ class ProductionPanelTests(unittest.TestCase):
         self.worker = self.building(HomeBuilding.WORKSHOP)
 
     def building(self, kind):
-        return ProductionPanel(BuildingNavigator(self.task), kind)
+        panel = ProductionPanel(BuildingNavigator(self.task), kind)
+        panel._preview_seconds = Mock(return_value=None)
+        return panel
+
+    def test_full_queue_waits_for_delayed_baskets_and_resets_on_unknown_frames(self):
+        panel = self.worker
+        panel.on_building = Mock(side_effect=lambda f: f != "unknown")
+        panel.count_idle_slots = Mock(return_value=0)
+        self.task.loop = Mock(return_value=iter(["first", "unknown", "second", "empty", "ready"]))
+        self.task.sleep = Mock()
+        self.task.active_time = Mock(side_effect=[0, 2, 2.1, 2.3])
+        self.task.find_feature = Mock(side_effect=[[], [Box(420, 540, 45, 40)]])
+        self.assertEqual(panel.read_queue("full"), ("ready", 0))
+        self.assertEqual([c.kwargs["frame"] for c in self.task.find_feature.call_args_list], ["empty", "ready"])
+
+    def test_full_queue_without_a_basket_finishes_probing(self):
+        panel = self.worker
+        panel.on_building = Mock(return_value=True)
+        panel.count_idle_slots = Mock(return_value=0)
+        self.task.loop = Mock(return_value=iter(["first", "second", "still full"]))
+        self.task.sleep = Mock()
+        self.task.active_time = Mock(side_effect=[0, 0.1, 1.3])
+        self.task.find_feature = Mock(return_value=[])
+        self.assertEqual(panel.read_queue("full"), ("still full", 0))
+
+    def test_quality_timeout_reports_recipe_and_pending_priority(self):
+        recipe = HOME_RECIPES["golden_wheat_bread"]
+        self.task.loop = Mock(return_value=[np.zeros((108, 192, 3), dtype=np.uint8)])
+        self.worker.on_recipe = Mock(return_value=True)
+        self.task.ocr = Mock(return_value=[])
+        with self.assertRaises(HomeReadError) as error:
+            self.worker.refresh_quality(recipe, "high")
+        self.assertTrue(self.task.ocr.call_args.kwargs["log"])
+        self.assertIn(f"recipe={recipe.name}, waiting=None", str(error.exception))
 
     def test_quality_switch_refreshes_without_changing_quantity(self):
         panel = self.building(HomeBuilding.COOKING_POT)
@@ -53,15 +88,20 @@ class ProductionPanelTests(unittest.TestCase):
         panel._quantity = Mock(side_effect=AssertionError("Refreshing quality should leave the quantity alone"))
         high = [("优先高品质食材", 0.685, 0.510)]
         low = [("低品質食材を優先", 0.686, 0.510)]
+        jp_high = [("高品質食材優先", 0.685, 0.510)]
+        jp_low = [("低品質食材優先", 0.686, 0.510)]
         for target, frames, clicks in (
             ("high", [[low], [low, high]], [call(0.686, 0.510, after_sleep=0.30)]),
+            ("high", [[jp_low], [jp_low, jp_high]], [call(0.686, 0.510, after_sleep=0.30)]),
             (
                 "high",
                 [[high], [high, low], [low, high]],
                 [call(0.685, 0.510, after_sleep=0.30), call(0.686, 0.510, after_sleep=0.30)],
             ),
             ("low", [[high], [high, low]], [call(0.685, 0.510, after_sleep=0.30)]),
+            ("low", [[jp_high], [jp_high, jp_low]], [call(0.685, 0.510, after_sleep=0.30)]),
             ("low", [[low]], []),
+            ("low", [[jp_low]], []),
         ):
             with self.subTest(target=target, initial=frames[0]):
                 self.task.click.reset_mock()
@@ -478,12 +518,15 @@ class ProductionPanelTests(unittest.TestCase):
         panel.count_idle_slots = Mock(side_effect=[3, 3, 2, 2])
         panel._text = Mock(side_effect=AssertionError("Slot totals are not receipts"))
         panel._quantity_preview = Mock(return_value=(preview, 1))
+        panel._preview_seconds.return_value = 2
         self.task.loop = Mock(return_value=[unchanged, transitioning, stable])
         self.task.sleep = Mock()
         self.task.click = Mock()
         started = panel.start_batch(HOME_RECIPES["tomato_sauce"], 1, inputs=((1, 1),))
         self.assertEqual(started.quantity, 1)
         self.assertEqual(started.inputs, ((1, 1),))
+        self.assertEqual(started.preview_seconds, 2)
+        panel._preview_seconds.assert_called_once_with(preview, 3)
         panel._text.assert_not_called()
 
     def test_cancellation_during_confirmation_is_not_a_read_failure(self):
@@ -690,27 +733,110 @@ class ProductionPanelTests(unittest.TestCase):
 class ProductionScreenTest(unittest.TestCase):
     def setUp(self):
         executor = screen_executor()
-        # ty: ignore[invalid-argument-type]  ok-script 3.0.27 运行时接收拆分模板配置。
+        # ty: ignore[invalid-argument-type]  ok-script 3.0.36 运行时接收拆分模板配置。
         executor.feature_set = FeatureSet(debug=False, coco_json=None, **config["template_matching"])
-        self.task = HomeOrderTask(executor, Mock())
+        self.task = HomeDailyTask(executor, Mock())
         self.task.lang = get_lang_accessor("zh_CN")
 
     def building(self, kind):
         return ProductionPanel(BuildingNavigator(self.task), kind)
 
+    def test_first_queue_slot_uses_clock_strip_only(self):
+        for filename, expected in (
+            ("smeltery_default_0", 4919),  # 01时21分
+            ("mill_default_0", None),
+            ("cooking_shop_default_0", None),
+        ):
+            with self.subTest(filename=filename):
+                frame = cv2.imread(f"ok_templates/home_recipes_{filename}.png")
+                self.assertEqual(queue_head_seconds(self.task, frame, HomeBuilding.SMELTERY), expected)
+
+    def test_queue_duration_locales_and_invalid_reads(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        for label, expected in (
+            ("01時21分", 4919),
+            ("12分16秒", 736),
+            ("01時間02分", 3779),
+            ("05m09s", 309),
+            ("03분15초", 195),
+            ("09秒", 9),
+            ("", None),
+            ("制作完成!", None),
+            ("95/353", None),
+            ("00秒", None),
+            ("60分20秒", None),
+            ("01时", None),
+            ("13分", None),
+        ):
+            with self.subTest(label=label), patch("src.home.production.recognize", return_value=[label]):
+                self.assertEqual(queue_head_seconds(self.task, frame, HomeBuilding.FORGE), expected)
+
+    def test_accelerated_preview_must_agree_with_recipe_and_quantity(self):
+        panel = self.building(HomeBuilding.MILL)
+        frame = cv2.imread("ok_templates/home_recipes_mill_default_0.png")
+        self.assertEqual(panel._preview_seconds(frame, 3), 2)
+        self.assertIsNone(panel._preview_seconds(frame, 6))
+        cooking = cv2.imread("ok_templates/home_recipes_cooking_shop_default_0.png")
+        self.assertEqual(self.building(HomeBuilding.COOKING_SHOP)._preview_seconds(cooking, 80), 72)
+
+    def test_preview_uses_upper_bound_and_rejects_incomplete_or_inconsistent_labels(self):
+        panel = self.building(HomeBuilding.SMELTERY)
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        for faster, base, seconds, expected in (
+            ("1小时7分钟", "1小时25分钟", 213 * 24, 4079),
+            ("16分鐘40秒", "25分鐘0秒", 1500, 1000),
+            ("12m24s", "18m36s", 1116, 744),
+            ("15分45秒", "21分0秒", 1260, 945),
+            ("3분15초", "4분0초", 240, 195),
+            ("", "3秒", 3, None),
+            ("0秒", "3秒", 3, None),
+            ("1分钟", "4分钟0秒", 240, None),
+            ("60秒", "4分钟0秒", 240, None),
+            ("2秒", "3秒", 1500, None),
+            ("4秒", "3秒", 3, None),
+            ("1小时7分钟", "1小时25分钟", 5160, None),
+        ):
+            with (
+                self.subTest(faster=faster, base=base),
+                patch("src.home.production.recognize", return_value=[faster, base]),
+            ):
+                self.assertEqual(panel._preview_seconds(frame, seconds), expected)
+
     def test_management_retries_lost_click_only_while_home_is_visible(self):
         nav = BuildingNavigator(self.task)
         home = cv2.imread("ok_templates/screenshot_20261127_220754.png")
         grid = cv2.imread("ok_templates/home_buildings_idle.png")
-        # The home button appears during the transition, before it accepts input.
-        frames = [home, home, None, np.zeros_like(home), home, grid, home]
-        self.task.next_frame = Mock(return_value=home)
-        self.task.ui_ensure = Mock(return_value=True)
-        self.task.loop = Mock(return_value=iter(frames))
-        self.task.active_time = Mock(side_effect=[0, 0.2, 1.1, 2.3, 3.5, 4.7, 5.9])
-        self.task.click_box = Mock()
+        assert home is not None and grid is not None
+        # 模拟首击被吞后光标留在入口上触发的悬停放大：原图标模板失配，页面路由仍应按固定热区重试。
+        hovered_home = home.copy()
+        patch_img = home[650:782, 20:172]
+        scaled = cv2.resize(patch_img, (round(152 * 1.1), round(132 * 1.1)), interpolation=cv2.INTER_LINEAR)
+        sx, sy = (scaled.shape[1] - 152) // 2, (scaled.shape[0] - 132) // 2
+        hovered_home[650:782, 20:172] = scaled[sy : sy + 132, sx : sx + 152]
+        self.assertIsNone(self.task.find_one(FeatureList.home_building_manage, frame=hovered_home))
+
+        frames = iter([home, home, home, hovered_home, None, np.zeros_like(home), grid, home])
+        now = 0.0
+
+        def next_frame():
+            nonlocal now
+            now += 0.6
+            return next(frames)
+
+        self.task.next_frame = next_frame
+        self.task.active_time = lambda: now
+        self.task.sleep = Mock()
+        self.task.executor.exit_event.is_set.return_value = False
+        self.task.click = Mock()
         nav.ensure_list()
-        self.assertEqual([c.args[0].name for c in self.task.click_box.call_args_list], ["home_building_manage"] * 2)
+        expected_box = self.task.box_of_screen(0.0417, 0.6481, 0.0625, 0.6852)
+        self.assertEqual(len(self.task.click.call_args_list), 2)
+        for click_call in self.task.click.call_args_list:
+            box = click_call.args[0]
+            self.assertEqual(
+                (box.x, box.y, box.width, box.height),
+                (expected_box.x, expected_box.y, expected_box.width, expected_box.height),
+            )
 
     def test_templates_find_building_cells(self):
         for kind, filename, cell in (
@@ -818,3 +944,65 @@ class ProductionScreenTest(unittest.TestCase):
         self.task.click.assert_called_once_with(*recipe_tab_pos(4, 2), after_sleep=0.45)
         self.task.click_box.assert_called_once()
         self.task.scroll_relative.assert_not_called()
+
+    def test_queue_and_detail_reject_non_detail_pages_and_obscured_building_list(self):
+        nav = BuildingNavigator(self.task)
+        for path in (
+            "tests/fixtures/jenga/high_sunlit_monkey.png",
+            "ok_templates/screenshot_20260925_123443.png",
+            "ok_templates/seed_shop_list.png",
+            "ok_templates/0.png",
+        ):
+            with self.subTest(path=path):
+                frame = cv2.imread(path)
+                assert frame is not None
+                self.assertFalse(nav.queue_visible(frame))
+                self.assertFalse(nav.detail_visible(frame))
+
+        main = cv2.imread("ok_templates/screenshot_20260918_224930.png")
+        detail = cv2.imread("ok_templates/home_recipes_cooking_shop_all_recipes_0.png")
+        assert main is not None and detail is not None
+        spoofed_main = main.copy()
+        spoofed_main[702:768, 450:506] = detail[702:768, 450:506]
+        self.assertFalse(nav.detail_visible(spoofed_main))
+        self.task.next_frame = Mock(return_value=spoofed_main)
+        self.task.ui_ensure = Mock(return_value=True)
+        grid = cv2.imread("ok_templates/home_buildings_idle.png")
+        assert grid is not None
+        self.task.loop = Mock(return_value=iter([grid]))
+        self.task.send_key = Mock()
+        nav.ensure_list()
+        self.task.send_key.assert_not_called()
+        self.task.ui_ensure.assert_called_once_with(page_home_buildings)
+
+        # Cell (0, 0) on the building list overlaps the detail sprite region; obscured grid must wait, not press Esc.
+        tanning_grid = cv2.imread("ok_templates/screenshot_20261213_010652.png")
+        assert tanning_grid is not None
+        obscured_grid = tanning_grid.copy()
+        obscured_grid[220:780, 820:860] = 0
+        self.assertTrue(nav.list_visible(obscured_grid))
+        self.assertFalse(nav.list_ready(obscured_grid))
+        self.assertFalse(nav.detail_visible(obscured_grid))
+        self.task.next_frame = Mock(return_value=obscured_grid)
+        self.task.loop = Mock(return_value=iter([obscured_grid, tanning_grid]))
+        self.task.ui_ensure = Mock(return_value=True)
+        self.task.send_key = Mock()
+        nav.ensure_list()
+        self.task.send_key.assert_not_called()
+        self.task.ui_ensure.assert_not_called()
+
+    def test_queue_visible_isolates_standard_and_forge_layouts(self):
+        nav = BuildingNavigator(self.task)
+        cooking = cv2.imread("ok_templates/home_recipes_cooking_shop_all_recipes_0.png")
+        assert cooking is not None
+        self.assertTrue(nav.queue_visible(cooking))
+        self.assertTrue(nav.queue_visible(cooking, HomeBuilding.COOKING_SHOP))
+        self.assertFalse(nav.queue_visible(cooking, HomeBuilding.FORGE))
+
+        crop = cv2.imread("tests/fixtures/home_forge/queue_two_finished.webp")
+        assert crop is not None
+        forge = np.zeros((1080, 1920, 3), np.uint8)
+        forge[620 : 620 + crop.shape[0], 64 : 64 + crop.shape[1]] = crop
+        self.assertTrue(nav.queue_visible(forge))
+        self.assertTrue(nav.queue_visible(forge, HomeBuilding.FORGE))
+        self.assertFalse(nav.queue_visible(forge, HomeBuilding.WORKSHOP))

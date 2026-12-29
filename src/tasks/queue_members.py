@@ -23,20 +23,6 @@ _PANEL_EXIT = ButtonThresholds.for_dark_button(
 )
 
 
-def _panel_close_button(task, frame):
-    """收获、选料和确认框共用白色关闭叉。灰度相关性也会命中被遮罩压暗的下层按钮。"""
-    crosses = task.find_feature(
-        FeatureList.home_claim_cross,
-        box=task.box_of_screen(0.66, 0.008, 0.997, 0.44),
-        frame=frame,
-        use_gray_scale=True,
-        threshold=0.78,
-        target_height=1080,
-    )
-    visible = [box for box in crosses if (box.crop_frame(frame)[:, :, :3].min(axis=2) > 175).mean() >= 0.10]
-    return visible[0] if len(visible) == 1 else None
-
-
 def _panel_exit_button(task, frame):
     """结算、教程等没有关闭叉的界面，只接受唯一且带按钮底色的完整返回或关闭文本。"""
     matches = task.lang.navigation.matchers_for_all_locales("panel_exit")
@@ -85,6 +71,8 @@ def _queue_config(task, scope, options=None):
 
 def task_settings(task, options, account):
     """Determine the login mode before selecting anyone's overrides."""
+    if migrate := getattr(type(task), "migrate_queue_options", None):
+        options = migrate(options)
     if not options.keys() <= task.default_config.keys():
         raise InvalidMember(task.tr("任务参数已变化，请重新配置。"))
     for key, value in options.items():
@@ -128,12 +116,15 @@ class MemberSession:
         self.member = queue.members[run.member_id]
         self.entry = run.entry
         self.checkpoint = run.checkpoint
+        self.blocked_segments: dict[int, str] = dict(run.checkpoint.get("blocked_segments", {}))
         # 归位可以重新进入。路线和巡游开始后，由调度器明确给出可重入的子路线。
         self.replay_checkpoint: dict | None = run.checkpoint
         self.result = None
         self.pending_review = ""
         self.pending_focus = None
         self.recovering = False
+        self.agent_deadline: float | None = None
+        self.agent_on_frame = None
         self.device = host.executor.interaction
         if isinstance(self.device, GameInteraction):
             self.window = host.hwnd
@@ -160,6 +151,16 @@ class MemberSession:
     def bind_host(self):
         return _temporary(self.host, queue_context=self)
 
+    @contextmanager
+    def agent_control(self, deadline: float, *, on_frame=None):
+        """Charge active time, but preserve the member's previous idle budget during handoff."""
+        self.check()
+        with _temporary(self, agent_deadline=deadline, agent_on_frame=on_frame):
+            try:
+                yield
+            finally:
+                self.elapsed()
+
     def recover_page(self, task, frame) -> bool:
         """归位时处理页面图以外的界面。只处理当前层，下一帧重新判断去向。"""
         action = self.panel_exit(task, frame)
@@ -176,7 +177,7 @@ class MemberSession:
             return lambda: task.click(0.5, 0.93)
         elif find_levelup_popup(task, frame) or task.find_one(FeatureList.big_month_card_levelup_popup, frame=frame):
             return lambda: task.click(task.safe_box)
-        elif close := _panel_close_button(task, frame):
+        elif close := task.find_panel_close_button(frame):
             return lambda: task.click(close)
         elif (
             panel_close_visible(frame)
@@ -211,12 +212,23 @@ class MemberSession:
         now = self.host.active_time()
         elapsed = max(0, now - self.last)
         self.run.active += elapsed
-        self.run.idle += elapsed
+        if self.agent_deadline is None:
+            self.run.idle += elapsed
         self.last = now
 
     @property
     def stalled(self):
         return self.member.stall_timeout > 0 and self.run.idle >= self.member.stall_timeout
+
+    @property
+    def can_retry_subroute(self):
+        return not self.queue.single_pass and self.run.attempts < self.member.retries
+
+    def subroute_checkpoint(self, index):
+        checkpoint = {"next_subroute": index}
+        if self.blocked_segments:
+            checkpoint["blocked_segments"] = self.blocked_segments.copy()
+        return checkpoint
 
     def check(self):
         self.elapsed()
@@ -224,12 +236,15 @@ class MemberSession:
             return
         if self.pending_focus is not None:
             raise self.pending_focus
+        if self.agent_deadline is not None and time.monotonic() >= self.agent_deadline:
+            raise TimeoutError("Shiny agent deadline expired")
         if self.stalled:
             raise TimeoutError(self.host.tr("成员长时间没有进展。"))
 
     def progress(self):
         self.elapsed()
-        self.run.idle = 0
+        if self.agent_deadline is None:
+            self.run.idle = 0
 
     def should_yield(self, *, allow_preemption=True):
         self.host.executor.check_enabled()

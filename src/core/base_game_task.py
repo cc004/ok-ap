@@ -2,10 +2,12 @@ import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
+from functools import partial
 from typing import Literal, TypedDict, overload
 
+import cv2
 import numpy as np
-from ok import BaseTask, CannotFindException, TaskDisabledException, TriggerTask
+from ok import BaseTask, Box, CannotFindException, Logger, TaskDisabledException, TriggerTask, WaitFailedException
 
 from src.account.override_mixin import AccountOverrideMixin
 from src.config import config as app_config
@@ -27,7 +29,9 @@ from src.data.page import (
 from src.image.button_detector import ButtonThresholds
 from src.image.frame_processes import make_hsv_isolator
 from src.image.hsv_config import HSVRange
+from src.image.raid_notice import raid_notice_visible
 from src.image.stability import hamming_distance, perceptual_hash
+from src.image.team_portraits import valid_frame
 from src.interaction.child_session import is_child_session_window
 from src.interaction.cloud_game import CloudInteraction, cloud_scroll_budget
 from src.interaction.screen_position import ScreenPosition
@@ -44,10 +48,23 @@ SKIP_STORY_BUTTON = ButtonThresholds.for_button(
     min_backdrop_ratio=0.70,
 )
 
-type TaskConfigValue = bool | int | float | str | list[str] | None
+# 通用确认弹窗（「提示 / 确认」）按钮与「本次登录不再提示」选择框区域。
+# 标准弹窗的确认勾选图标集中在 (0.579~0.580, 0.605~0.617)；选择框随多语言文案长度与换行左右/上下浮动。
+CONFIRM_DIALOG_BUTTON_BOX = (0.55, 0.58, 0.65, 0.66)
+CONFIRM_DIALOG_REMEMBER_BOX = (0.28, 0.494, 0.55, 0.56)
+CONFIRM_REMEMBER_MIN_THRESHOLD = 0.55
+CONFIRM_REMEMBER_CHECKED_THRESHOLD = 0.65
+CONFIRM_REMEMBER_UNCHECKED_THRESHOLD = 0.78
+CONFIRM_REMEMBER_SCORE_MARGIN = 0.10
+
+type ConfirmDialogAction = Literal["checkbox", "confirm", "ambiguous"]
+type TaskConfigValue = bool | int | float | str | list[str] | list[dict[str, int]] | None
+
+logger = Logger.get_logger(__name__)
 
 
 class ConfigTypeSpec(TypedDict, total=False):
+    hidden: bool
     type: str
     options: Sequence[str]
     sub_configs: Mapping[str | bool, list[str]]
@@ -55,7 +72,7 @@ class ConfigTypeSpec(TypedDict, total=False):
     option_labels: Mapping[str, str]
     options_provider: Callable[[], Mapping[str, str]]
     repeat_key: str
-    collapsible: bool
+    editor_factory: Callable[..., object]
     min: int | float
     max: int | float
     step: int | float
@@ -77,8 +94,10 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
 
     previous_trigger_config: str | None = None
     support_multi_account = False
+    needs_frame: bool = True
     ensure_main_on_start: bool = True
     start_ensure_main_timeout: float = 90.0
+    suspend_trigger_tasks: bool = False
     default_config: dict[str, TaskConfigValue]
     config_type: dict[str, ConfigTypeSpec]
 
@@ -351,9 +370,13 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
                 or self.handle_claim_popup(frame)
             ):
                 self.sleep(self.once_sleep_time)
-            elif esc and self.find_one(FeatureList.close_button, frame=frame):
-                self.back()
-                self.sleep(self.once_sleep_time)
+            elif esc:
+                if close := self.find_panel_close_button(frame):
+                    self.click(close)
+                    self.sleep(self.once_sleep_time)
+                elif self.find_one(FeatureList.close_button, frame=frame):
+                    self.back()
+                    self.sleep(self.once_sleep_time)
             return False
 
     def ensure_main(self, esc=True, time_out=90, after_sleep=0):
@@ -363,12 +386,13 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
         采用基于 UI 拓扑图导航与兜底恢复机制回到主界面：
         1. 将剩余活跃时间传给主界面导航，登录加载和弹窗重试共用总超时；
         2. 若处于未识别页面（捕获 `PageNotFoundError`），依次尝试处理登录弹窗（`handle_login`）、
-           非队列任务的确认弹窗（`handle_confirm`）或发送返回键（`back`）；
+           非队列任务的确认弹窗（`handle_confirm`）、领奖弹窗（`handle_claim_popup`），
+           或点击可见的关闭叉 / 发送返回键（`back`）；
         3. 在总超时时间（`time_out`）内循环重试。若在已知页面间拓扑导航超时，
            按设计直接向外抛出 `WaitFailedException`，由调用方处理或中断任务。
 
         Args:
-            esc: 在未能识别页面但能确认关闭入口时，是否尝试返回。
+            esc: 在未能识别页面但能确认关闭入口时，是否尝试关闭或返回。
             time_out: 等待主界面的总超时时间（秒）。
             after_sleep: 成功回到主界面后额外等待时间（秒）。
 
@@ -381,12 +405,22 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
         """
         self.check_resolution()
         self.info_set("current task", self.tr("wait main esc={esc}").format(esc=esc))
-        deadline = self.active_time() + time_out
+        start = self.active_time()
+        deadline = start + time_out
         for _ in self.loop(time_out, yield_frame=False, raise_if_time_out=False):
             remaining = deadline - self.active_time()
             if remaining <= 0:
                 break
-            if self._ensure_main(esc, time_out=remaining):
+            try:
+                arrived = self._ensure_main(esc, time_out=remaining)
+            except WaitFailedException as exc:
+                if remaining < time_out:
+                    elapsed = max(0.0, self.active_time() - start)
+                    raise WaitFailedException(
+                        f"UI goto {page_main} timed out after {elapsed:.1f}s (budget {time_out:g}s)"
+                    ) from exc
+                raise
+            if arrived:
                 if after_sleep > 0:
                     self.sleep(after_sleep)
                 self.info_set("current task", self.tr("in main esc={esc}").format(esc=esc))
@@ -442,24 +476,102 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
             return True
         return False
 
-    def handle_confirm(self, frame):
-        """处理游戏内的特定确认弹窗（如断线重连、系统提示等）。"""
-        if result := (
-            self.find_one(
-                feature=[
-                    FeatureList.confirm_button,
-                    FeatureList.confirm_button_2,
-                    FeatureList.confirm_button_3,
-                ],
-                frame=frame,
-                vertical_variance=0.01,
-                horizontal_variance=0.02,
+    def find_confirm_button(self, frame) -> Box | None:
+        """查找当前帧中的确认弹窗按钮，兼容标准弹窗与大尺寸/旧版提示框（不使用 OCR）。"""
+        if frame is None:
+            return None
+        executor = getattr(self, "executor", None)
+        if executor is not None and getattr(executor, "feature_set", None) is None and "find_one" not in vars(self):
+            return None
+        band = self.box_of_screen(*CONFIRM_DIALOG_BUTTON_BOX)
+        return (
+            self.find_one(FeatureList.confirm_button_2, box=band, frame=frame)
+            or self.find_one(FeatureList.confirm_button_3, box=band, frame=frame)
+            or self.find_one(FeatureList.confirm_button, frame=frame, horizontal_variance=0.02, vertical_variance=0.02)
+            or self.find_one(
+                FeatureList.confirm_button_2, frame=frame, horizontal_variance=0.02, vertical_variance=0.02
             )
+            or None
+        )
+
+    def _find_confirm_remember_icon(self, frame, band: Box, feature: FeatureList) -> Box | None:
+        best = self.find_one(feature, box=band, frame=frame, threshold=CONFIRM_REMEMBER_MIN_THRESHOLD) or None
+        # 1080p 及以下勾选图标仅约 18px，相邻像素均值可补偿半像素偏移和高频噪声。
+        if valid_frame(frame) and frame.shape[0] <= 1080:
+            for kernel in ((2, 1), (1, 2), (2, 2)):
+                match = self.find_one(
+                    feature,
+                    box=band,
+                    frame=frame,
+                    threshold=CONFIRM_REMEMBER_MIN_THRESHOLD,
+                    frame_processor=partial(cv2.blur, ksize=kernel),
+                )
+                if match and (not best or getattr(match, "confidence", 0.0) > getattr(best, "confidence", 0.0)):
+                    best = match
+        return best
+
+    def _resolve_confirm_target(self, frame) -> tuple[ConfirmDialogAction, Box | None] | None:
+        """解析当前帧确认弹窗的目标控件（纯模板匹配，不使用 OCR）。
+
+        - 无确认弹窗：返回 None；
+        - 存在未勾选的选择框：返回 ("checkbox", checkbox_box)；
+        - 无选择框或选择框已勾选：返回 ("confirm", confirm_box)；
+        - 选择框状态不明确（过渡帧/模糊）：返回 ("ambiguous", None)。
+        """
+        confirm = self.find_confirm_button(frame)
+        if not confirm:
+            return None
+        band = self.box_of_screen(*CONFIRM_DIALOG_REMEMBER_BOX)
+        checked = self._find_confirm_remember_icon(frame, band, FeatureList.dialog_remember_check)
+        unchecked = self._find_confirm_remember_icon(frame, band, FeatureList.dialog_remember_uncheck)
+        checked_score = float(getattr(checked, "confidence", 0.0)) if checked is not None else 0.0
+        unchecked_score = float(getattr(unchecked, "confidence", 0.0)) if unchecked is not None else 0.0
+        if (
+            unchecked is not None
+            and unchecked_score >= CONFIRM_REMEMBER_UNCHECKED_THRESHOLD
+            and unchecked_score - checked_score >= CONFIRM_REMEMBER_SCORE_MARGIN
         ):
-            self.log_info("检测到特定弹窗，尝试点击确认")
-            self.click(result)
-            return True
-        return False
+            return "checkbox", unchecked
+        if (
+            checked is not None
+            and checked_score >= CONFIRM_REMEMBER_CHECKED_THRESHOLD
+            and checked_score - unchecked_score >= CONFIRM_REMEMBER_SCORE_MARGIN
+        ):
+            return "confirm", confirm
+        if (
+            checked_score >= CONFIRM_REMEMBER_CHECKED_THRESHOLD
+            or unchecked_score >= CONFIRM_REMEMBER_UNCHECKED_THRESHOLD
+        ):
+            return "ambiguous", None
+        return "confirm", confirm
+
+    def confirm_dialog_action(self, frame) -> ConfirmDialogAction | None:
+        """识别当前帧是否存在确认弹窗，返回下一步动作类型或 None（不使用 OCR）。"""
+        resolved = self._resolve_confirm_target(frame)
+        return None if resolved is None else resolved[0]
+
+    def handle_confirm(self, frame, *, after_sleep: float = 0) -> bool:
+        """处理游戏内的确认弹窗（纯模板匹配，不使用 OCR）。
+
+        - 若存在未勾选的选择框（如「本次登录不再提示」），点击选择框并返回 True；
+        - 若不存在选择框或选择框已勾选，点击确认按钮并返回 True；
+        - 若无确认弹窗、选择框状态不明确或点击被输入后端拒绝，返回 False。
+        """
+        resolved = self._resolve_confirm_target(frame)
+        if resolved is None:
+            return False
+        kind, target = resolved
+        if target is None:
+            return False
+        message = (
+            "检测到确认弹窗未勾选不再提示，尝试点击选择框" if kind == "checkbox" else "检测到特定弹窗，尝试点击确认"
+        )
+        if getattr(self, "logger", None) is not None and getattr(self, "info", None) is not None:
+            self.log_info(message)
+        else:
+            logger.info(message)
+        result = self.click(target, after_sleep=after_sleep) if after_sleep > 0 else self.click(target)
+        return result is not False
 
     def handle_claim_popup(self, frame=None) -> bool:
         """识别领奖标题下方的三枚菱形，点击底部空白处关闭弹窗。"""
@@ -467,6 +579,25 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
             return False
         self.click(self.safe_box)
         return True
+
+    def find_panel_close_button(self, frame):
+        """查找弹窗或面板右上角的前景白色关闭叉。灰度相关性也会命中被遮罩压暗的下层按钮。"""
+        if not valid_frame(frame):
+            return None
+        crosses = self.find_feature(
+            FeatureList.home_claim_cross,
+            box=self.box_of_screen(0.66, 0.008, 0.997, 0.44),
+            frame=frame,
+            use_gray_scale=True,
+            threshold=0.78,
+            target_height=1080,
+        )
+        visible = [
+            box
+            for box in crosses
+            if (crop := box.crop_frame(frame)).size > 0 and (crop[:, :, :3].min(axis=2) > 175).mean() >= 0.10
+        ]
+        return visible[0] if len(visible) == 1 else None
 
     @property
     def hwnd(self):
@@ -545,20 +676,7 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
     def find_confirm(self):
         """查找对话框中的确认按钮，返回匹配的特征或 None。"""
         frame = self.next_frame()
-        return (
-            self.find_skip_story_button(frame=frame)
-            or self.find_one(
-                feature=[FeatureList.confirm_button, FeatureList.confirm_button_2],
-                vertical_variance=0.01,
-                horizontal_variance=0.02,
-                frame=frame,
-            )
-            or self.find_one(
-                feature=[FeatureList.confirm_button_2],
-                box=self.box_of_screen(0.5755, 0.5935, 0.5979, 0.6352),
-                frame=frame,
-            )
-        )
+        return self.find_skip_story_button(frame=frame) or self.find_confirm_button(frame)
 
     def detect_with_scroll(
         self,
@@ -613,6 +731,28 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
             self.scroll(scroll_x, scroll_y, count, after_sleep=delay)
         if raise_if_not_found:
             raise CannotFindException("Cannot find with scroll.")
+
+    def loop_with_raid_notice(self, time_out: float) -> Generator[tuple[np.ndarray | None, bool], None, None]:
+        """遇到危机讨伐通知时等待 0.2 秒后重新计时。
+
+        Args:
+            time_out: 单次等待秒数，累计最多延长 90 秒。
+
+        Yields:
+            (frame, blocked)。通知遮挡或取帧跨过期限时，当前帧仅供核验，禁止点击。
+        """
+        deadline = self.active_time() + time_out
+        for frame in self.loop(time_out + 90, raise_if_time_out=False):
+            if self.active_time() >= deadline:
+                yield frame, True
+                return
+            blocked = frame is not None and raid_notice_visible(frame)
+            yield frame, blocked
+            if blocked:
+                self.sleep(0.2)
+                deadline = self.active_time() + time_out
+            elif self.active_time() >= deadline:
+                return
 
     @overload
     def loop(

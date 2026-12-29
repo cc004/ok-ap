@@ -11,6 +11,7 @@ from src.core.base_mixin.map_mixin import MapLocalizationError
 from src.core.subroute_settings import subroute_settings
 from src.data.game_map import map_catalog
 from src.route.navigation import RouteNavigationError
+from src.route.settings import subroute_teleport_world_level
 from src.route.store import Route
 
 if TYPE_CHECKING:
@@ -19,6 +20,14 @@ if TYPE_CHECKING:
 
 def _route_subroutes(route):
     return route.subroutes if isinstance(route, Route) else (route,)
+
+
+def report_blocked_subroute(task, name, subroute, local_index, error):
+    message = task.tr("「{name}」子路线 {subroute} 的第 {segment} 段受阻，已跳过该子路线的剩余路段。{reason}").format(
+        name=name, subroute=subroute + 1, segment=local_index + 1, reason=error
+    )
+    task.log_warning(message, notify=True)
+    return message
 
 
 class RoutePause(TaskDisabledException):
@@ -100,7 +109,8 @@ class BaseScheduler(ABC):
             label = sub.name or self.task.tr(map_catalog()[sub.area_id].waypoint(sub.waypoint_id).name)
             self.task.info_set(self.task.tr("子路线"), f"{subroute + 1}/{len(subroutes)} · {label}")
         try:
-            self.task.teleport_to(sub.area_id, sub.waypoint_id)
+            with subroute_teleport_world_level(self.task):
+                self.task.teleport_to(sub.area_id, sub.waypoint_id)
         except MapLocalizationError as exc:
             # Stacked icons can hide the map arrow. The first segment verifies the origin.
             self.task.logger.info(f"Verifying route teleport on the minimap: {exc}")

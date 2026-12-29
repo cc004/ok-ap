@@ -50,13 +50,21 @@ from src.gui.home_item_grid import (
     priority_names,
     warm_pinyin_async,
 )
-from src.gui.queue_plan_dialogs import choose_plan_name, confirm_overwrite
+from src.gui.queue_plan_dialogs import choose_plan_name, choose_plan_to_delete, confirm_overwrite
 from src.home.terminal import MAX_EQUIP_QUANTITY, MAX_QUANTITY
 from src.patrol.store import patrol_store
 from src.route.registry import route_labels
 from src.route.store import RouteStore, route_store
 from src.super_queue.model import PRODUCTION, Member, Plan, Schedule, new_id
-from src.super_queue.store import TimingStore, legacy_plans, load_plan, load_selected_plan, save_plan, select_plan
+from src.super_queue.store import (
+    TimingStore,
+    delete_plan,
+    legacy_plans,
+    load_plan,
+    load_selected_plan,
+    save_plan,
+    select_plan,
+)
 from src.tasks.onetime.super_queue_task import SuperQueueTask
 from src.tasks.queue_members import registered, task_options
 
@@ -67,6 +75,7 @@ def _number(value, minimum=0, maximum=2147483647):
 
 def _check(text, value):
     check = QCheckBox(text)
+    check.setCursor(Qt.CursorShape.PointingHandCursor)
     check.setChecked(value)
     return check
 
@@ -144,6 +153,10 @@ class MemberDialog(Dialog):
         self.options = QPlainTextEdit()
         self.options.setMaximumHeight(115)
         self.enabled = _check(self.tr("启用"), m.enabled)
+        self.auto_catch = _check(
+            self.tr("使用外部 AI Agent 自动抓闪"),
+            m.kind in ("route", "patrol") and m.options.get("auto_catch") is True,
+        )
         self.hint = Label("", "secondary", word_wrap=True)
         self.hint.setTextFormat(Qt.TextFormat.PlainText)
         form.addRow(self.tr("类型"), self.kind)
@@ -152,6 +165,7 @@ class MemberDialog(Dialog):
         form.addRow(self.tr("下单数量"), self.quantity)
         form.addRow("", self.kiln)
         form.addRow(self.tr("参数覆盖（JSON）"), self.options)
+        form.addRow("", self.auto_catch)
         form.addRow("", self.enabled)
         form.addRow(self.hint)
         self.options.setPlainText(
@@ -270,6 +284,7 @@ class MemberDialog(Dialog):
                 self.target.setCurrentIndex(-1)
         self.target.setEnabled(bool(self.target.choice_model.rowCount()))
         self.form.setRowVisible(self.options, kind == "task")
+        self.form.setRowVisible(self.auto_catch, kind in ("route", "patrol"))
         self._hint()
 
     def _sync_order_fields(self):
@@ -317,7 +332,9 @@ class MemberDialog(Dialog):
             mode = self.mode.currentData()
             kind = self.kind.currentData()
             options = {}
-            if kind == "order":
+            if kind in ("route", "patrol") and self.auto_catch.isChecked():
+                options["auto_catch"] = True
+            elif kind == "order":
                 is_equip = isinstance(target, str) and target.isdecimal() and int(target) in EQUIPMENT_TARGETS_BY_ID
                 options = {
                     "quantity": self.quantity.value(),
@@ -375,6 +392,7 @@ class SuperQueueTab(CustomTab):
         super().__init__()
         self.plan = Plan()
         self.plans = plans
+        self._saved_name = ""
         self._restore_on_show = True
         self.host = None
         self.preview = None
@@ -420,6 +438,7 @@ class SuperQueueTab(CustomTab):
         self._button(row, self.tr("新建"), lambda: self.set_plan(Plan()))
         self._button(row, self.tr("读取方案"), self._open)
         self._button(row, self.tr("保存方案"), self._save)
+        self.delete_plan_button = self._button(row, self.tr("删除方案"), self._delete)
         self._button(row, self.tr("导入旧方案"), self._import)
         self._button(row, self.tr("队列设置"), self._settings)
         bar = QHBoxLayout()
@@ -509,9 +528,10 @@ class SuperQueueTab(CustomTab):
             return {item.key: format_graded_name(item.label, item.grade) for item in self.order_choices()}
         return _folders(route_store if kind == "route" else patrol_store)
 
-    def set_plan(self, plan, name=""):
+    def set_plan(self, plan, name="", *, draft=False):
         self._restore_on_show = False
         self.plan = plan
+        self._saved_name = "" if draft else name
         self.title.setText(name or self.tr("新方案"))
         self._names = {}
         self._render()
@@ -544,8 +564,24 @@ class SuperQueueTab(CustomTab):
             and (name not in names or confirm_overwrite(self, name))
             and save_plan(name, self.plan, self.plans, overwrite=name in names)
         ):
+            self._saved_name = name
             self.title.setText(name)
             select_plan(name, self.plans)
+
+    def _delete(self):
+        names = plan_names(self.plans)
+        if not names:
+            self.message.setText(self.tr("暂无方案。"))
+            return
+        name = choose_plan_to_delete(self, names)
+        if not name:
+            return
+        removed = delete_plan(name, self.plans)
+        if name == self._saved_name:
+            self._saved_name = ""
+            self.title.setText(self.tr("新方案"))
+        message = self.tr("已删除方案「{name}」。") if removed else self.tr("方案「{name}」已不存在。")
+        self.message.setText(message.format(name=name))
 
     def _import(self):
         skipped = []
@@ -557,7 +593,7 @@ class SuperQueueTab(CustomTab):
         self.message.setText(warning)
         name = choose_plan_name(self, list(plans), saving=False, load_prompt=self.tr("只读导入，原配置不会更改。"))
         if name:
-            self.set_plan(plans[name], name)
+            self.set_plan(plans[name], name, draft=True)
             self.message.setText(self.tr("已导入草稿。试跑只执行一轮，启动后持续循环。") + warning)
 
     def _settings(self):
@@ -674,6 +710,8 @@ class SuperQueueTab(CustomTab):
 
     def _name(self, m):
         if m == PRODUCTION:
+            if self.preview and not self.preview.plan.production:
+                return self.tr("定时收菜出售")
             return self.tr("随队制作")
         if m.kind not in self._names:
             self._names[m.kind] = self.choices(m.kind)
@@ -699,7 +737,7 @@ class SuperQueueTab(CustomTab):
             plan = state.plan if state else self.plan
             history = state.history if state else {}
         members = {m.id: m for m in plan.members}
-        if plan.production:
+        if plan.production or PRODUCTION.id in history:
             members[PRODUCTION.id] = PRODUCTION
         rows = []
         if page == "events":
@@ -743,7 +781,9 @@ class SuperQueueTab(CustomTab):
                         uid,
                         [
                             self._name(m),
-                            self.kinds.get(m.kind, self.tr("制作")),
+                            self.tr("定时收菜出售")
+                            if m == PRODUCTION and not plan.production
+                            else self.kinds.get(m.kind, self.tr("制作")),
                             mode,
                             _stamp(due) if m.enabled else "—",
                             status,

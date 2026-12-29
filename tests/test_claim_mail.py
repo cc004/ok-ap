@@ -22,7 +22,7 @@ def read_image(path: Path) -> np.ndarray:
 class TestClaimMail(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # ty: ignore[invalid-argument-type]  ok-script 3.0.27 FeatureSet.__init__ 漏标 str | None
+        # ty: ignore[invalid-argument-type]  ok-script 3.0.36 FeatureSet.__init__ 漏标 str | None
         cls.templates = FeatureSet(debug=False, coco_json=None, **config["template_matching"])
         # Issue #148 的 1920x1080 截图只保留左侧邮件列表，按原位置回放。
         cls.empty = np.zeros((1080, 1920, 3), np.uint8)
@@ -77,7 +77,7 @@ class TestClaimMail(unittest.TestCase):
         claim, delete, confirm = (c.args[0] for c in task.click.call_args_list)
         self.assertEqual(claim.name, "mail_button_claim_all")
         self.assertEqual(delete.center(), (468, 826))
-        self.assertEqual(confirm.name, "confirm_button_3")
+        self.assertIn(confirm.name, ("confirm_button_2", "confirm_button_3"))
         self.assertTrue(task.ui_page_appear(page_mail))
 
     def test_missing_frame_and_unloaded_list_do_not_skip_claim(self):

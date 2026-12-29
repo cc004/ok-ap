@@ -1,4 +1,4 @@
-"""ok-script 3.0.27 任务启动登录补丁：任意任务启动前统一处理登录并返回主界面。
+"""ok-script 3.0.36 任务启动登录补丁：任意任务启动前统一处理登录并返回主界面。
 
 背景：原本只有一键日常（DailyTaskRunner）会在运行前调用 ensure_main() 处理登录页、
 加载画面、小月卡与领奖弹窗，其他一次性任务、自定义任务或仅通过顶部开始按钮启动
@@ -29,7 +29,6 @@ from ok.task.TaskExecutor import error_screenshot_name
 from ok.util.process import prevent_sleeping
 
 from src.core.base_game_task import BaseGameTask
-from src.interaction.child_session import device_uses_child_session, track_child_session_launch
 
 logger = Logger.get_logger(__name__)
 
@@ -131,22 +130,15 @@ def _has_active_onetime_task(executor) -> bool:
 def _prepare_host_start(task, exit_after):
     if task.enabled and task.paused:
         return None
-    if any(getattr(task, key, None) is not None for key in ("pending_plan", "requested_terminal", "single_route_key")):
+    if getattr(task, "standalone_start", False) is True or any(
+        getattr(task, key, None) is not None for key in ("pending_plan", "requested_terminal", "single_route_key")
+    ):
         # A manual run shares the host with schedules. Do not inherit -e from a stopped run.
         task.exit_after_task = exit_after
         return None
 
-    # ok-script 3.0.27 的计划任务用 -t 模块路径.类名。旧路线快捷方式的数字序号可能指向同一宿主。
-    target = getattr(og.ok, "args", {}).get("task")
     load_plan = getattr(task, "load_scheduled_plan", None)
-    if (
-        not task.enabled
-        and not task.running
-        and task.support_schedule_task
-        and callable(load_plan)
-        and isinstance(target, str)
-        and target.rsplit(".", 1)[-1] == type(task).__name__
-    ):
+    if not task.enabled and not task.running and task.support_schedule_task and callable(load_plan):
         task.pending_plan = load_plan()
         task.trial = False
         return task.pending_plan
@@ -268,20 +260,10 @@ def install_task_login_patch():
     def start_device(self, initial_refresh_done=False):
         dm = getattr(og, "device_manager", None)
         device = dm.get_preferred_device() if dm is not None else None
-        if device_uses_child_session(dm, device):
-            launched_by_script = False
-
-            def mark_launched():
-                nonlocal launched_by_script
-                launched_by_script = True
-
-            with track_child_session_launch(dm, mark_launched):
-                ok = original_start_device(self, initial_refresh_done=initial_refresh_done)
-        else:
-            launched_by_script = bool(device and not device.get("connected"))
-            ok = original_start_device(self, initial_refresh_done=initial_refresh_done)
+        ok = original_start_device(self, initial_refresh_done=initial_refresh_done)
         if ok and getattr(_start_state, "in_do_start", False):
-            _start_state.launched = launched_by_script or bool(getattr(self, "_last_start_entered_cloud", False))
+            launched = getattr(self, "_last_start_launched", bool(device and not device.get("connected")))
+            _start_state.launched = launched or bool(getattr(self, "_last_start_entered_cloud", False))
         return ok
 
     def conflicts(task, controller=None):

@@ -1,5 +1,5 @@
 {
-  "cn": "35102511",
+  "cn": "36013498",
   "examples": {
     "chiyo": {
       "event": [
@@ -140,7 +140,31 @@
         "丰壤星律罗盘"
       ]
     },
+    "home_sales": {
+      "title": [
+        "货品出售"
+      ],
+      "confirm_sale": [
+        "是否确认出售选中的货品？"
+      ],
+      "confirm_materials": [
+        "确定售卖基础素材么，加工后产品会获得更多收益"
+      ],
+      "confirm_button": [
+        "确认"
+      ]
+    },
     "home_production": {
+      "batch_duration": [
+        "1小时7分钟",
+        "16分钟40秒",
+        "2秒"
+      ],
+      "queue_duration": [
+        "01时21分",
+        "12分16秒",
+        "09秒"
+      ],
       "start_hatching": [
         "开始孵化"
       ],
@@ -173,7 +197,52 @@
         "剩余奇波"
       ]
     },
+    "kibo_hut": {
+      "all_huts": [
+        "所有小屋"
+      ],
+      "hut_controls": [
+        "移动奇波",
+        "整理小屋",
+        "放生",
+        "奇波小屋"
+      ],
+      "filter_heading": [
+        "筛选范围",
+        "特殊奇波类型"
+      ],
+      "shiny": [
+        "异色"
+      ],
+      "star_color": [
+        "星彩"
+      ],
+      "flash": [
+        "闪光"
+      ],
+      "confirm": [
+        "确认"
+      ],
+      "filtering": [
+        "奇波筛选中"
+      ],
+      "evolve_title": [
+        "奇波成长"
+      ],
+      "evolve_confirm_body": [
+        "奇波成长不可逆转，确认要继续吗？"
+      ],
+      "click_continue": [
+        "点击继续"
+      ],
+      "click_end": [
+        "点击结束"
+      ]
+    },
     "login": {
+      "cpu_warning": [
+        "检测到你的设备使用 Intel 第 13/14 代酷睿处理器，该系列部分型号可能在游戏加载（着色器编译）阶段出现闪退。建议前往主板官网，将 BIOS 更新至包含 Intel 0x12B 及以后微码的版本，然后重启游戏。若问题仍然存在，请联系主板厂商或 Intel 售后检测。"
+      ],
       "resource_update": [
         "检测到游戏更新，需要重启游戏完成更新",
         "检测到游戏更新，请重启游戏完成更新"
@@ -376,6 +445,27 @@
       ],
       "square": [
         "前往中央广场"
+      ],
+      "world_level_1": [
+        "初之星溯"
+      ],
+      "world_level_2": [
+        "启之星泉"
+      ],
+      "world_level_3": [
+        "跃之星涌"
+      ],
+      "world_level_4": [
+        "莹之星洄"
+      ],
+      "world_level_5": [
+        "灵之星流"
+      ],
+      "world_level_6": [
+        "幽之星洋"
+      ],
+      "world_level_7": [
+        "恒之星渊"
       ]
     },
     "navigation": {
@@ -421,48 +511,6 @@
     "skip_dialog": {
       "skip_story_prompt": [
         "普罗米利亚之上，旅途还将继续，是否确认跳过本段剧情？"
-      ]
-    },
-    "kibo_hut": {
-      "all_huts": [
-        "所有小屋"
-      ],
-      "hut_controls": [
-        "移动奇波",
-        "整理小屋",
-        "放生",
-        "奇波小屋"
-      ],
-      "filter_heading": [
-        "筛选范围",
-        "特殊奇波类型"
-      ],
-      "shiny": [
-        "异色"
-      ],
-      "star_color": [
-        "星彩"
-      ],
-      "flash": [
-        "闪光"
-      ],
-      "confirm": [
-        "确认"
-      ],
-      "filtering": [
-        "奇波筛选中"
-      ],
-      "evolve_title": [
-        "奇波成长"
-      ],
-      "evolve_confirm_body": [
-        "奇波成长不可逆转，确认要继续吗？"
-      ],
-      "click_continue": [
-        "点击继续"
-      ],
-      "click_end": [
-        "点击结束"
       ]
     }
   },
