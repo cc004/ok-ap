@@ -4,7 +4,7 @@
       "string": "极锐"
     },
     "ja_JP": {
-      "string": "极锐"
+      "string": "極鋭"
     },
     "ko_KR": {
       "string": "极锐"
@@ -13,7 +13,7 @@
       "string": "极锐"
     },
     "zh_TW": {
-      "string": "极锐"
+      "string": "極銳"
     }
   },
   "challenge": {
@@ -21,7 +21,7 @@
       "string": "开始挑战"
     },
     "ja_JP": {
-      "string": "开始挑战"
+      "string": "挑戦開始"
     },
     "ko_KR": {
       "string": "开始挑战"
@@ -30,7 +30,7 @@
       "string": "开始挑战"
     },
     "zh_TW": {
-      "string": "开始挑战"
+      "string": "開始挑戰"
     }
   },
   "close": {
@@ -38,7 +38,7 @@
       "string": "关闭"
     },
     "ja_JP": {
-      "string": "关闭"
+      "string": "閉じる"
     },
     "ko_KR": {
       "string": "关闭"
@@ -47,7 +47,7 @@
       "string": "关闭"
     },
     "zh_TW": {
-      "string": "关闭"
+      "string": "關閉"
     }
   },
   "commission": {
@@ -55,7 +55,7 @@
       "string": "委托"
     },
     "ja_JP": {
-      "string": "委托"
+      "string": "依頼"
     },
     "ko_KR": {
       "string": "委托"
@@ -64,7 +64,7 @@
       "string": "委托"
     },
     "zh_TW": {
-      "string": "委托"
+      "string": "委託"
     }
   },
   "echo": {
@@ -72,7 +72,7 @@
       "string": "恒溯"
     },
     "ja_JP": {
-      "string": "恒溯"
+      "string": "悠久"
     },
     "ko_KR": {
       "string": "恒溯"
@@ -81,7 +81,7 @@
       "string": "恒溯"
     },
     "zh_TW": {
-      "string": "恒溯"
+      "string": "恆溯"
     }
   },
   "gather": {
@@ -89,7 +89,7 @@
       "string": "星协集会"
     },
     "ja_JP": {
-      "string": "星协集会"
+      "string": "星協集会"
     },
     "ko_KR": {
       "string": "星协集会"
@@ -98,7 +98,7 @@
       "string": "星协集会"
     },
     "zh_TW": {
-      "string": "星协集会"
+      "string": "星協集會"
     }
   },
   "go": {
@@ -106,7 +106,7 @@
       "string": "前往"
     },
     "ja_JP": {
-      "string": "前往"
+      "string": "向かう"
     },
     "ko_KR": {
       "string": "前往"
@@ -123,7 +123,7 @@
       "string": "塑流"
     },
     "ja_JP": {
-      "string": "塑流"
+      "string": "創流"
     },
     "ko_KR": {
       "string": "塑流"
@@ -140,7 +140,7 @@
       "string": "时序暂停"
     },
     "ja_JP": {
-      "string": "时序暂停"
+      "string": "時の流れを停止"
     },
     "ko_KR": {
       "string": "时序暂停"
@@ -149,7 +149,7 @@
       "string": "时序暂停"
     },
     "zh_TW": {
-      "string": "时序暂停"
+      "string": "時序暫停"
     }
   },
   "retry": {
@@ -157,7 +157,7 @@
       "string": "重新挑战本间"
     },
     "ja_JP": {
-      "string": "重新挑战本间"
+      "string": "ステージやり直し"
     },
     "ko_KR": {
       "string": "重新挑战本间"
@@ -166,7 +166,7 @@
       "string": "重新挑战本间"
     },
     "zh_TW": {
-      "string": "重新挑战本间"
+      "string": "重新挑戰本間"
     }
   },
   "squad": {
@@ -174,7 +174,7 @@
       "string": "预设编队"
     },
     "ja_JP": {
-      "string": "预设编队"
+      "string": "プリセット編成"
     },
     "ko_KR": {
       "string": "预设编队"
@@ -183,7 +183,7 @@
       "string": "预设编队"
     },
     "zh_TW": {
-      "string": "预设编队"
+      "string": "預設編隊"
     }
   },
   "tide": {
@@ -191,7 +191,7 @@
       "string": "汐变"
     },
     "ja_JP": {
-      "string": "汐变"
+      "string": "潮汐"
     },
     "ko_KR": {
       "string": "汐变"
@@ -200,7 +200,7 @@
       "string": "汐变"
     },
     "zh_TW": {
-      "string": "汐变"
+      "string": "汐變"
     }
   },
   "tier": {
@@ -208,7 +208,7 @@
       "string": "影IV"
     },
     "ja_JP": {
-      "string": "影IV"
+      "string": "環IV"
     },
     "ko_KR": {
       "string": "影IV"
@@ -225,7 +225,7 @@
       "string": "日渡尘影"
     },
     "ja_JP": {
-      "string": "日渡尘影"
+      "string": "天道の余塵"
     },
     "ko_KR": {
       "string": "日渡尘影"
@@ -234,7 +234,7 @@
       "string": "日渡尘影"
     },
     "zh_TW": {
-      "string": "日渡尘影"
+      "string": "日渡塵影"
     }
   },
   "wave": {
@@ -242,7 +242,7 @@
       "string": "波次"
     },
     "ja_JP": {
-      "string": "波次"
+      "string": "ウェーブ"
     },
     "ko_KR": {
       "string": "波次"
