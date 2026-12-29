@@ -9,10 +9,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-CODEX = json.loads((Path(__file__).resolve().parents[2] / "assets/kibo/survey_cn.json").read_bytes())
-LABELS = {label: i for i, (label, _) in enumerate(CODEX)}
+_ROOT = Path(__file__).resolve().parents[2] / "assets/kibo"
+CODEX = json.loads((_ROOT / "survey_cn.json").read_bytes())
 _counts = Counter(name for _, name in CODEX)
 INDEX = {name: i for i, (_, name) in enumerate(CODEX) if _counts[name] == 1}
+NUMBER = {name: label for label, name in CODEX if name in INDEX}
 TIERS = (3, 10, 15, 25, 50)
 PET_CENTERS = ((740, 282), (1054, 240), (1369, 282))
 ROLE_CENTERS = ((649, 224), (955, 179), (1270, 224))
@@ -22,29 +23,72 @@ def normalize(text):
     return "".join(unicodedata.normalize("NFKC", text).split())
 
 
-def species(text):
-    name = normalize(text)
-    for prefix in ("异色", "星彩", "闪光", "珍迹"):
-        name = name.removeprefix(prefix)
-    return name if name in INDEX else None
+class Codex:
+    """Use the printed form number to keep existing progress keys across OCR languages."""
 
+    def __init__(self, lang):
+        self.words = lang.kibo_survey
+        # The hut has more translations than the survey. Its prefixes can be
+        # in the game language even when the UI falls back to the CN codex.
+        self.prefixes = [
+            rule for key in ("shiny", "star_color", "flash") for rule in lang.kibo_hut.matchers_for_all_locales(key)
+        ]
+        self.prefixes.append(self.words.rare)
+        server = {"ja_JP": "jp", "zh_TW": "tw"}.get(lang.locale, "cn")
+        rows = CODEX if server == "cn" else json.loads((_ROOT / f"survey_{server}.json").read_bytes())
+        self.labels = {label: i for i, (label, _) in enumerate(rows)}
+        local = {label: normalize(name) for label, name in rows}
+        self.counts = Counter(local.values())
+        self.names = {name: local[label] for name, label in NUMBER.items() if label in local}
+        self.keys = {text: name for name, text in self.names.items() if self.counts[text] == 1}
 
-def entry_number(title):
-    match = re.match(r"N[O0][.,。]?(\d{1,3}[A-Z]?)(?!\d)", normalize(title).upper())
-    return match[1] if match else None
+    def species(self, text):
+        text = normalize(text)
+        for prefix in self.prefixes:
+            if isinstance(prefix, str):
+                text = text.removeprefix(prefix)
+            elif match := prefix.match(text):
+                text = text[match.end() :]
+        return self.keys.get(text)
 
+    def entry_number(self, title):
+        match = self.words.entry_number.match(normalize(title).upper())
+        return match[1] if match else None
 
-def entry_matches(title, name):
-    # Some OCR substitutions (咩呜狼 → 咩鸣狼) also occur in the heading.
-    # The printed number is unique even for forms like 83, 83A and 83B.
-    code = entry_number(title)
-    if code:
-        return code == CODEX[INDEX[name]][0]
-    return name in title and not any(other in title for other in INDEX if name in other and other != name)
+    def entry_matches(self, title, name):
+        if code := self.entry_number(title):
+            return code == NUMBER[name]
+        expected = self.names[name]
+        return expected in title and not any(
+            other in title for other in self.counts if expected in other and other != expected
+        )
 
+    def possible_misread(self, text, name):
+        # A translated skill row can retain the original name. The caller must
+        # verify the printed number in either case. Never alias another species.
+        if text in self.counts:
+            return False
+        expected = self.names[name]
+        return text == name or (
+            len(text) == len(expected) and sum(a != b for a, b in zip(text, expected, strict=True)) == 1
+        )
 
-def possible_misread(text, name):
-    return text not in _counts and len(text) == len(name) and sum(a != b for a, b in zip(text, name, strict=True)) == 1
+    def squad_name(self, text):
+        if match := self.words.squad_name.search(normalize(text)):
+            digit = match[1]
+            return int(digit) if digit.isdecimal() else int(unicodedata.numeric(digit))
+
+    def page_index(self, cells):
+        matches = Counter()
+        for col, text in enumerate(cells):
+            hit = self.words.entry_number.fullmatch(normalize(text).upper())
+            if hit and hit[1] in self.labels:
+                offset = self.labels[hit[1]] - col
+                if offset >= 0 and offset % 21 == 0:
+                    matches[offset // 21] += 1
+        if len(matches) == 1 and max(matches.values()) >= 2:
+            return next(iter(matches))
+        return None
 
 
 def slot_center(index):
@@ -93,19 +137,6 @@ def tooltip_left(frame, slot_x):
     body = region(frame, left + 202, 559, 189, 145)
     if np.mean(np.min(body, axis=2) > 201) > 0.75:
         return left
-
-
-def page_index(cells):
-    matches = Counter()
-    for col, text in enumerate(cells):
-        hit = re.fullmatch(r"N[O0][.,。]?(\d{1,3}[A-Z]?)", normalize(text).upper())
-        if hit and hit[1] in LABELS:
-            offset = LABELS[hit[1]] - col
-            if offset >= 0 and offset % 21 == 0:
-                matches[offset // 21] += 1
-    if len(matches) == 1 and max(matches.values()) >= 2:
-        return next(iter(matches))
-    return None
 
 
 def counter(text):
@@ -163,11 +194,6 @@ def selected_pet(frame, index):
     sides = np.concatenate([region(frame, x + d, y - 49, 4, 24) for d in (-54, 54)])
     b, g, r = sides.mean((0, 1))
     return b > 176 and g > 168 and b - r > 24
-
-
-def squad_name(text):
-    m = re.search("第([一二三四五六七八九十])小队", text)
-    return "一二三四五六七八九十".index(m[1]) + 1 if m else None
 
 
 def new_party(frame, count):

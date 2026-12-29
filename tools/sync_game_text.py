@@ -38,7 +38,7 @@ LANG = ROOT / "assets/lang"
 LOCALES = {"cn": "zh_CN", "jp": "ja_JP", "tw": "zh_TW"}
 # 这些区域只截取句子或关卡名的一部分。保留短词，用解包的完整文本复核。
 SURVEY_FRAGMENTS = {
-    "kibo_survey": {"inactive", "leave", "level", "locked", "skill"},
+    "kibo_survey": {"inactive", "leave", "level", "locked"},
     "abyss_survey": {"echo", "mode", "tide", "tier", "wave"},
 }
 
@@ -209,6 +209,7 @@ def survey_ocr(game: GameText):
             "confirm": word("common_window_1"),
             "ecology": ui["735DE487"],
             "edit": ui["B13EA6DF"],
+            "entry_number": ui["0B476CBB"],
             "house": word("ui_petState").format(12),
             "inactive": inactive,
             "leave": inactive,
@@ -218,9 +219,10 @@ def survey_ocr(game: GameText):
             "party": text("ui_top_bar", 26, "backTxt"),
             "proceed": ui["C9761A71"] if game.server == "cn" else ui["C9761A71+1"],
             "quick": text("ui_top_bar", 27, "backTxt"),
+            "rare": word("ui_explore_special_pet_refresh_01"),
             "reward": ui["1957251C"],
             "save": ui["BA8F90C6"],
-            "skill": text("iconography_task", 1, "taskname"),
+            "skill_level": word("info_char_lv"),
         },
         "abyss_survey": {
             "buff": text("abbys_buff", buff_id),
@@ -240,10 +242,17 @@ def survey_ocr(game: GameText):
             "wave": word("dungeon_show_2").format("", 1, 2),
         },
     }
-    return {
-        module: {key: ["".join(unicodedata.normalize("NFKC", value).split())] for key, value in entries.items()}
-        for module, entries in modules.items()
+
+    def normalize(value):
+        return "".join(unicodedata.normalize("NFKC", value).split())
+
+    samples = {
+        module: {key: [normalize(value)] for key, value in entries.items()} for module, entries in modules.items()
     }
+    survey = samples["kibo_survey"]
+    survey["skill"] = [normalize(text("iconography_task", i, "taskname")) for i in range(1, 6)]
+    survey["squad_name"] = [normalize(word(f"ui_formaiton_default_name_{i}")) for i in range(1, 11)]
+    return samples
 
 
 def ocr_examples(game: GameText, stages, maps):
@@ -440,7 +449,7 @@ def _matches(matcher, sample, module, key):
         if key in SURVEY_FRAGMENTS.get(module, ()):
             return bool(matcher) and matcher in sample
         return matcher == sample
-    if module == "home_production" and key != "hatch_card_prompt":
+    if (module == "home_production" and key != "hatch_card_prompt") or (module, key) == ("kibo_survey", "skill"):
         return matcher.fullmatch(sample) is not None
     return matcher.search(sample) is not None
 
@@ -496,6 +505,7 @@ def ocr_exclusions(game: GameText) -> dict[str, dict[str, list[str]]]:
             "claim": [game.word("ui_novicetask_alreadyreceived")],
         },
         "home_production": {"hatch_card_prompt": [game.word("ui_eggSelectCard_tip_text_1")]},
+        "kibo_survey": {"skill": [game.text("iconography_task", 6, "taskname")]},
         "login": {"resource_update": [game.word("notice_res_check_content")]},
         "navigation": {"panel_exit": [game.word("common_window_1"), game.word("ui_challenge_retry_defeat_btn")]},
     }

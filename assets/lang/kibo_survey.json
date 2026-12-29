@@ -101,6 +101,23 @@
       "string": "快速編隊"
     }
   },
+  "entry_number": {
+    "en_US": {
+      "pattern": "N[O0][.,。]?(\\d{1,3}[A-Z]?)(?!\\d)"
+    },
+    "ja_JP": {
+      "pattern": "N[O0][.,。]?(\\d{1,3}[A-Z]?)(?!\\d)"
+    },
+    "ko_KR": {
+      "pattern": "N[O0][.,。]?(\\d{1,3}[A-Z]?)(?!\\d)"
+    },
+    "zh_CN": {
+      "pattern": "N[O0][.,。]?(\\d{1,3}[A-Z]?)(?!\\d)"
+    },
+    "zh_TW": {
+      "pattern": "N[O0][.,。]?(\\d{1,3}[A-Z]?)(?!\\d)"
+    }
+  },
   "house": {
     "en_US": {
       "pattern": "奇波小屋(\\d{1,2})号"
@@ -254,6 +271,23 @@
       "string": "快捷編隊"
     }
   },
+  "rare": {
+    "en_US": {
+      "pattern": "珍迹"
+    },
+    "ja_JP": {
+      "pattern": "珍種(?:の)?"
+    },
+    "ko_KR": {
+      "pattern": "珍迹"
+    },
+    "zh_CN": {
+      "pattern": "珍迹"
+    },
+    "zh_TW": {
+      "pattern": "珍跡"
+    }
+  },
   "reward": {
     "en_US": {
       "string": "调查奖励"
@@ -290,19 +324,53 @@
   },
   "skill": {
     "en_US": {
-      "string": "主动战斗技能"
+      "pattern": "累计释放(?P<name>.+?)主动战斗技能(?P<goal>\\d{1,2})次"
     },
     "ja_JP": {
-      "string": "アクティブスキル"
+      "pattern": "(?P<name>.+?)のアクティブスキルを(?P<goal>\\d{1,2})回発動する"
     },
     "ko_KR": {
-      "string": "主动战斗技能"
+      "pattern": "累计释放(?P<name>.+?)主动战斗技能(?P<goal>\\d{1,2})次"
     },
     "zh_CN": {
-      "string": "主动战斗技能"
+      "pattern": "累计释放(?P<name>.+?)主动战斗技能(?P<goal>\\d{1,2})次"
     },
     "zh_TW": {
-      "string": "主動戰鬥技能"
+      "pattern": "累計施放(?P<name>.+?)主動戰鬥技能(?P<goal>\\d{1,2})次"
+    }
+  },
+  "skill_level": {
+    "en_US": {
+      "string": "Lv."
+    },
+    "ja_JP": {
+      "string": "Lv."
+    },
+    "ko_KR": {
+      "string": "Lv."
+    },
+    "zh_CN": {
+      "string": "Lv."
+    },
+    "zh_TW": {
+      "string": "Lv."
+    }
+  },
+  "squad_name": {
+    "en_US": {
+      "pattern": "第([一二三四五六七八九十])小队"
+    },
+    "ja_JP": {
+      "pattern": "チーム(10|[1-9])(?!\\d)"
+    },
+    "ko_KR": {
+      "pattern": "第([一二三四五六七八九十])小队"
+    },
+    "zh_CN": {
+      "pattern": "第([一二三四五六七八九十])小队"
+    },
+    "zh_TW": {
+      "pattern": "第([一二三四五六七八九十])小隊"
     }
   }
 }

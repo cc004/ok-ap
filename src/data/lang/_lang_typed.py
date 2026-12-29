@@ -326,6 +326,9 @@ class KiboSurveyModule(_LangModuleBaseT):
     edit: str
     """快速编队"""
 
+    entry_number: re.Pattern[str]
+    """N[O0][.,。]?(\\d{1,3}[A-Z]?)(?!\\d)"""
+
     house: re.Pattern[str]
     """奇波小屋(\\d{1,2})号"""
 
@@ -353,14 +356,23 @@ class KiboSurveyModule(_LangModuleBaseT):
     quick: str
     """快捷编队"""
 
+    rare: re.Pattern[str]
+    """珍迹"""
+
     reward: str
     """调查奖励"""
 
     save: str
     """确认编队"""
 
-    skill: str
-    """主动战斗技能"""
+    skill: re.Pattern[str]
+    """累计释放(?P<name>.+?)主动战斗技能(?P<goal>\\d{1,2})次"""
+
+    skill_level: str
+    """Lv."""
+
+    squad_name: re.Pattern[str]
+    """第([一二三四五六七八九十])小队"""
 
 
 class LoginModule(_LangModuleBaseT):

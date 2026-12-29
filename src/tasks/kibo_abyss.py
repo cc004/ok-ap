@@ -60,7 +60,7 @@ class AbyssSurvey(Survey):
         rows = self.task.ocr(box=self.region(329, 181, 533, 874), frame=f, threshold=0.77)
         names = {}
         for b in rows:
-            if num := kb.squad_name(kb.normalize(b.name)):
+            if num := self.catalog.squad_name(b.name):
                 names[num] = round(b.center()[1] * 1080 / f.shape[0])
         if not names:
             return False
@@ -277,7 +277,7 @@ class AbyssSurvey(Survey):
                 self.scanned = limit
                 break
             for i, word in enumerate(self.cards(f)):
-                name = kb.species(word)
+                name = self.catalog.species(word)
                 # Remember where to find our reserve pets after they rotate out.
                 if name and (name in members or not kb.selected_pet(f, i)):
                     self.stock.setdefault(name, (page, i))

@@ -12,6 +12,7 @@ class Survey:
     def __init__(self, task):
         self.task = task
         self.words = task.lang.kibo_survey
+        self.catalog = kb.Codex(task.lang)
         self.names_before = None
 
     def region(self, left, top, right, bottom):
@@ -29,12 +30,12 @@ class Survey:
         centers = [kb.slot_center(i) for i in indices]
         labels = self.lines(f, [(x - w, y - h, x + w, y + h) for x, y in centers])
         for width, height, contrast in ((42, 10, True), (52, 13, False)):
-            missing = [i for i, label in enumerate(labels) if not kb.species(label)]
+            missing = [i for i, label in enumerate(labels) if not self.catalog.species(label)]
             if not missing:
                 break
             boxes = [(x - width, y - height, x + width, y + height) for x, y in (centers[i] for i in missing)]
             for i, word in zip(missing, self.lines(kb.label_image(f, contrast=contrast), boxes), strict=True):
-                if kb.species(word):
+                if self.catalog.species(word):
                     labels[i] = word
         return labels
 
@@ -65,23 +66,24 @@ class Survey:
         # obscure the grid. Verify its title and skill row before dismissing.
         if self.words.save not in self.text(f, 1440, 940, 1880, 1030):
             return False
+        marker = self.words.skill_level.upper()
         # The tooltip itself can hide the selected slot or have an unreadable name.
         if (
             slot_x is not None
             and (left := kb.tooltip_left(f, slot_x)) is not None
-            and self.text(f, left, 700, left + 404, 907).upper().count("LV.") >= 2
+            and self.text(f, left, 700, left + 404, 907).upper().count(marker) >= 2
         ):
             self.tap(309, 265, 0.68)
             return True
         titles = self.task.ocr(box=self.region(320, 204, 1700, 417), frame=f, threshold=0.70)
         for title in titles:
-            if not kb.species(title.name):
+            if not self.catalog.species(title.name):
                 continue
             # Full-width OCR shrinks the small level labels. Anchor the crop to
             # the card title so labels outside this card cannot count either.
             left = max(0, round(title.x * 1920 / f.shape[1]) - 20)
             levels = self.text(f, left, 700, min(left + 404, 1920), 907)
-            if levels.upper().count("LV.") >= 2:
+            if levels.upper().count(marker) >= 2:
                 self.tap(309, 265, 0.68)
                 return True
         return False
@@ -120,7 +122,7 @@ class Survey:
                 continue
             if self.house(f) != page or kb.selected_slot(f) != slot or not kb.names_on(f):
                 continue
-            current = kb.species(self.cards(f, indices=[index])[0])
+            current = self.catalog.species(self.cards(f, indices=[index])[0])
             if current != name:
                 mismatch += 1
                 if mismatch >= 3:
@@ -148,13 +150,13 @@ class Survey:
             col = round((x - 184) / 241)
             if 0 <= col < 7 and abs(x - 184 - col * 241) < 63:
                 cells[col] = item.name
-        return kb.page_index(cells)
+        return self.catalog.page_index(cells)
 
     def ecology_visible(self, f):
         return self.words.ecology in self.text(f, 1240, 358, 1624, 439)
 
     def codex(self, name=None):
-        index = kb.INDEX[name] if name else 0
+        index = self.catalog.labels[kb.NUMBER[name]] if name else 0
         target, position = divmod(index, 21)
         attempts = 0
 
@@ -175,7 +177,7 @@ class Survey:
                                 name = None
                             self.key("esc", 0.8)
                         continue
-                    if name and kb.entry_matches(self.text(f, 21, 163, 765, 310), name):
+                    if name and self.catalog.entry_matches(self.text(f, 21, 163, 765, 310), name):
                         return f
                     self.key("esc", 1)
                 elif name is None:
@@ -199,7 +201,7 @@ class Survey:
             # The model can cover the heading after the first frame. Confirm the
             # printed ID, then apply the same checks to both single and wrapped rows.
             header = self.text(f, 21, 163, 765, 310, threshold=0.68)
-            if kb.entry_number(header) != kb.CODEX[kb.INDEX[name]][0]:
+            if self.catalog.entry_number(header) != kb.NUMBER[name]:
                 return
         exp = self.words.level_exp.search(line)
         band = int(exp[2]) if exp else None
@@ -227,21 +229,21 @@ class Survey:
             else:
                 title_parts.append((y, x, text))
         title = "".join(text for _, _, text in sorted(title_parts))
-        subject, skill, target = title.partition(self.words.skill)
-        if not skill or not subject.startswith("累计释放"):
+        skill = self.words.skill.fullmatch(title)
+        if not skill:
             return
-        observed = subject.removeprefix("累计释放")
-        if observed != name:
-            if not kb.possible_misread(observed, name):
+        observed, target = skill["name"], skill["goal"]
+        if observed != self.catalog.names[name]:
+            if not self.catalog.possible_misread(observed, name):
                 return
             header = self.text(f, 21, 163, 765, 310, threshold=0.68)
-            if kb.entry_number(header) != kb.CODEX[kb.INDEX[name]][0]:
+            if self.catalog.entry_number(header) != kb.NUMBER[name]:
                 return
         if len(values) == 1:
             have, goal = values.pop()
-            if target == f"{goal}次":
+            if target == str(goal):
                 return have, goal
-        elif not values and target == f"{kb.TIERS[-1]}次" and kb.skill_checked(f):
+        elif not values and target == str(kb.TIERS[-1]) and kb.skill_checked(f):
             # No counter at the final tier. Never infer it from the goal alone.
             return kb.TIERS[-1], kb.TIERS[-1]
 
@@ -275,7 +277,7 @@ class Survey:
     def team(self, f):
         if self.text(f, 15, 6, 220, 85) != self.words.party:
             return
-        preset = kb.squad_name(self.text(f, 1510, 0, 1810, 98))
+        preset = self.catalog.squad_name(self.text(f, 1510, 0, 1810, 98))
         if not preset:
             return
         action = self.text(f, 1588, 944, 1870, 1040)

@@ -48,15 +48,56 @@ class SurveyTests(unittest.TestCase):
         self.assertIsNone(kb.selected_slot(f))
 
     def test_exact_species_and_page_numbers(self):
-        self.assertEqual(kb.species("异色菇噜噜"), "菇噜噜")
+        catalog = self.s.catalog
+        self.assertEqual(catalog.species("异色菇噜噜"), "菇噜噜")
+        self.assertEqual(kb.Codex(get_lang_accessor("en_US")).species("星彩菇噜噜"), "菇噜噜")
         for text in ("家园中", "苗鸡", "小芽狐骑乘", ""):
-            self.assertIsNone(kb.species(text))
-        self.assertEqual(kb.page_index(["NO.1", "NO.2", "", "", "", "", ""]), 0)
-        self.assertIsNone(kb.page_index(["NO.1", "NO.2", "NO.22", "", "", "", ""]))
-        self.assertIsNone(kb.page_index(["", "", "", "NO.4", "", "", ""]))
+            self.assertIsNone(catalog.species(text))
+        self.assertEqual(catalog.page_index(["NO.1", "NO.2", "", "", "", "", ""]), 0)
+        self.assertIsNone(catalog.page_index(["NO.1", "NO.2", "NO.22", "", "", "", ""]))
+        self.assertIsNone(catalog.page_index(["", "", "", "NO.4", "", "", ""]))
         self.assertEqual(kb.counter("３／１０"), (3, 10))
         for raw in ("0/20", "3/15", "5/3", "0/10", "3"):
             self.assertIsNone(kb.counter(raw))
+
+    def test_client_survey_text_resolves_the_same_species_and_tiers(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        title, counter = Mock(), Mock()
+        title.center.return_value = (1590, 444)
+        counter.center.return_value = (1480, 491)
+        for server, locale in (("cn", "zh_CN"), ("jp", "ja_JP"), ("tw", "zh_TW")):
+            with self.subTest(server=server):
+                data = json.loads(Path(__file__).with_name("fixtures").joinpath(f"{server}_ocr.json").read_bytes())
+                examples = data["examples"]["kibo_survey"]
+                self.task.lang = get_lang_accessor(locale)
+                survey = AbyssSurvey(self.task)
+                catalog = survey.catalog
+                self.assertEqual([catalog.squad_name(t) for t in examples["squad_name"]], list(range(1, 11)))
+                self.assertEqual(catalog.entry_number(examples["entry_number"][0]), "1")
+                for key in ("shiny", "star_color", "flash"):
+                    prefix = data["examples"]["kibo_hut"][key][0]
+                    self.assertEqual(catalog.species(prefix + catalog.names["迅狼"]), "迅狼")
+                have = 0
+                for text, goal in zip(examples["skill"], kb.TIERS, strict=True):
+                    title.name, counter.name = text, f"{have}/{goal}"
+                    self.assertEqual(survey._skill_row(frame, "迅狼", [title, counter]), (have, goal))
+                    self.assertIsNone(survey._skill_row(frame, "夜蝠", [title, counter]))
+                    have = goal
+                title.name = data["exclusions"]["kibo_survey"]["skill"][0]
+                self.assertIsNone(survey._skill_row(frame, "迅狼", [title, counter]))
+
+    def test_original_skill_name_on_translated_card_requires_its_exact_form_number(self):
+        self.task.lang = get_lang_accessor("zh_TW")
+        survey = AbyssSurvey(self.task)
+        self.assertEqual(survey.catalog.species("珍跡諾諾的豬"), "拱拱")
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        title, counter = Mock(), Mock()
+        title.name, counter.name = "累計施放拱拱主動戰鬥技能3次", "0/3"
+        title.center.return_value = (1590, 444)
+        counter.center.return_value = (1480, 491)
+        survey.text = Mock(side_effect=["NO.145", "NO.145A"])
+        self.assertIsNone(survey._skill_row(frame, "拱拱", [title, counter]))
+        self.assertEqual(survey._skill_row(frame, "拱拱", [title, counter]), (0, 3))
 
     def test_tier_efficiency_and_limits(self):
         data = {
@@ -353,9 +394,9 @@ class SurveyTests(unittest.TestCase):
         self.assertIsNone(s.detail(f, "角斗蜥"))
 
     def test_misread_requires_the_right_number_and_never_aliases_another_species(self):
-        self.assertFalse(kb.entry_matches("No.83B乌尔·狼神降临", "乌尔"))
-        self.assertFalse(kb.entry_matches("小夜蝠", "夜蝠"))
-        self.assertTrue(kb.entry_matches("N0.129咩鸣狼", "咩呜狼"))
+        self.assertFalse(self.s.catalog.entry_matches("No.83B乌尔·狼神降临", "乌尔"))
+        self.assertFalse(self.s.catalog.entry_matches("小夜蝠", "夜蝠"))
+        self.assertTrue(self.s.catalog.entry_matches("N0.129咩鸣狼", "咩呜狼"))
         f = np.zeros((1080, 1920, 3), np.uint8)
         words = [Mock(), Mock(), Mock()]
         for box, text, center in zip(

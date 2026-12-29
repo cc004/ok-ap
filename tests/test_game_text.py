@@ -146,7 +146,7 @@ class GameTextTests(unittest.TestCase):
     def test_survey_sync_only_writes_whole_labels_for_selected_locale(self):
         labels = {
             "codex": {"ja_JP": {"string": "旧"}, "zh_CN": {"string": "星临图志"}},
-            "skill": {"ja_JP": {"string": "アクティブスキル"}},
+            "skill": {"ja_JP": {"pattern": r"(.+)のアクティブスキルを(\d+)回発動する"}},
             "house": {"ja_JP": {"pattern": r"キボ小屋(\d+)号"}},
         }
         cases = {

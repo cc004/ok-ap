@@ -2028,13 +2028,16 @@ uv run --locked python -m unittest discover -s tests -p test_game_text.py
   地图名称自动写入 `assets/lang/map_names.json` 对应语言的 `string`。
 - 奇波调查读取 `pet` 表中 `iconographyshow` 开启的条目，按数字编号和形态后缀排序，
   生成 `assets/kibo/survey_{cn,jp,tw}.json`。同名的 12 和 12A 各占一格。
-  任务目前使用国服清单。预检三服数据时运行
+  调查任务按 OCR 语言读取图鉴，用完整编号关联各服名称，保留以国服名称保存的调查进度。
+  同名条目不自动选用。预检三服数据时运行
   `uv run --locked python tools/sync_game_update.py --steps text`。
 - `kibo_survey` 和 `abyss_survey` 的完整 OCR 标签取自配置表和对应语言的
   `ast_staticTextKeyConfig.asset`。国服单队暂停页另取控件原文。
   试用新表时，若界面资源版本不同，同时指定 `--version` 和 `--texture-version`。
   `--write` 只同步所选区服的完整标签，短词和正则用客户端原文复核。
   例如，塑流 IV 的完整关卡名用于校验截图中的「影IV」。
+  默认小队名核对全部十队，技能描述核对五档原文，按各服语序提取奇波名称和目标次数。
+  另用等级任务作为反例，避免计入技能进度。
   手工修正规则时保留已验证的 OCR 字形，按[维护 OCR 匹配文本](#维护-ocr-匹配文本)更新类型桩。
 - `tests/fixtures/{cn,jp,tw}_ocr.json` 记录版本及各服可见文本。动态提示填入示例数量和道具名，
   按键提示去除按键标签。更换星结卡和资源完整性检查是不能自动确认的反例。
